@@ -133,6 +133,12 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [ ] Waits on a quiet machine: the performance re-tune against the 0.6 baselines, CPU per handshake on net-io 0.8 (D-106), and the 24-hour soak. The shared build machine runs other work, which makes those numbers unreliable.
 - [ ] Waits on another failure to learn from: the back-channel failure seen once in CI on PR 9; the test prints what it needs when it happens again (D-139).
 
+## Measurement on CI
+The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
+- [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.
+- [ ] CPU per handshake on net-io 0.8 against tokio-rustls (D-106): the end-to-end A/B.
+- [ ] The 24-hour soak: no memory growth within a run, steady levels alike across runs, no failed handshakes.
+
 ## v1.0.0 - Stable (James's explicit go)
 - [ ] Full audit recorded in `docs/STABILITY-1.0.md` (API, docs, tests, benchmarks, security).
 - [ ] Every end-to-end target of PLAN section 9 met, including the two carried from 0.6 (D-106).

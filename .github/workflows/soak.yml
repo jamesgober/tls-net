@@ -1,0 +1,95 @@
+name: Soak
+
+# The long soak (PLAN NFR-21) on CI: perf/soak.sh runs tls-net on net-io's
+# reactor under mixed full and resumed handshakes, with a certificate reload
+# every minute and a ticket key rotation every ten, and logs resident memory
+# and the counters every minute. A job ends at 6 hours, so a 24-hour soak is a
+# chain: each run soaks for `minutes`, takes the logs of the runs before it
+# (`seed_run`), and starts the next run itself until `remaining` is used up.
+# One long job at a time. Each run is a fresh process: memory is checked for
+# growth within every run, and the runs' steady levels are compared.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit, tag, or branch to soak"
+        required: true
+        default: "main"
+      minutes:
+        description: "Minutes per run (at most 330: a job ends at 6 hours)"
+        required: true
+        default: "330"
+      remaining:
+        description: "Minutes still to soak, this run included"
+        required: true
+        default: "1440"
+      seed_run:
+        description: "Id of the previous Soak run in the chain (empty for the first)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: soak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: Soak ${{ inputs.minutes }} min (${{ inputs.remaining }} remaining)
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The commit soaked
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: cd perf && cargo build --release -q
+      - name: Take the logs of the runs before
+        if: inputs.seed_run != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: soak-logs
+          path: ${{ runner.temp }}/soak
+          run-id: ${{ inputs.seed_run }}
+          github-token: ${{ github.token }}
+      - name: Soak
+        # The runner has 4 CPUs: the server on two, the load generator on two.
+        env:
+          SOAK_DIR: ${{ runner.temp }}/soak
+          SERVER_CPUS: "0,1"
+          CLIENT_CPUS: "2,3"
+          THREADS: "16"
+        run: |
+          mkdir -p "$SOAK_DIR"
+          bash perf/soak.sh "${{ inputs.minutes }}" | tee "$SOAK_DIR/summary-${{ github.run_id }}.txt"
+      - name: Summary of every run so far
+        if: always()
+        run: |
+          {
+            echo '### Soak runs so far'
+            echo '```'
+            for f in "$RUNNER_TEMP"/soak/summary-*.txt; do echo "== $(basename "$f")"; cat "$f"; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-logs
+          path: ${{ runner.temp }}/soak/
+          retention-days: 30
+      - name: Start the next run
+        if: success() && fromJSON(inputs.remaining) > fromJSON(inputs.minutes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run soak.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f ref="${{ inputs.ref }}" -f minutes="${{ inputs.minutes }}" \
+            -f remaining="$(( ${{ inputs.remaining }} - ${{ inputs.minutes }} ))" \
+            -f seed_run="${{ github.run_id }}"

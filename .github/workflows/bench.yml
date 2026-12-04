@@ -1,0 +1,120 @@
+name: Bench
+
+# Performance measured on CI rather than on a shared machine: the baseline
+# (by default the 0.6.0 tag, PLAN section 9's reference) and the commit
+# under test are built and run in the same job, in turn, three times, so the
+# runner's speed and noise hit both alike. Two jobs:
+#
+# - paired: benches/paired.rs, tls-net against rustls alone in alternation.
+#   Each row is a ratio to rustls in the same process, compared between the
+#   baseline and the head.
+# - end-to-end: perf/ab.sh on net-io, tls-net against tokio-rustls: rate and
+#   server CPU per handshake (the 1.2x target of D-106).
+#
+# The summary gives each row's median over the three rounds and its spread.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Baseline commit, tag, or branch"
+        required: true
+        default: "v0.6.0"
+      rounds:
+        description: "Rounds of base and head in turn"
+        required: true
+        default: "3"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  paired:
+    name: Paired (base and head in turn)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Environment
+        run: |
+          { echo '```'; rustc -vV; lscpu | grep -E 'Model name|^CPU\(s\)'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build both sides from one path
+        # Both from one worktree path, base first and head second, so paths
+        # compiled into the binaries are the same on both sides.
+        run: |
+          head="$(git rev-parse HEAD)"
+          git worktree add "$RUNNER_TEMP/ab" "${{ inputs.base }}"
+          bench_exe() {
+            cargo bench --bench paired --features rustls-escape-hatch --no-run --message-format=json 2>/dev/null |
+              python3 -c "
+          import json, sys
+          for line in sys.stdin:
+              m = json.loads(line)
+              if m.get('reason') == 'compiler-artifact' and m.get('executable') and m['target']['name'] == 'paired':
+                  print(m['executable'])"
+          }
+          (cd "$RUNNER_TEMP/ab" && CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" bench_exe) > base.txt
+          git -C "$RUNNER_TEMP/ab" checkout --quiet --detach "$head"
+          (cd "$RUNNER_TEMP/ab" && CARGO_TARGET_DIR="$RUNNER_TEMP/head-target" bench_exe) > head.txt
+          cat base.txt head.txt
+          test -s base.txt && test -s head.txt
+      - name: Run in turn
+        run: |
+          mkdir -p out
+          for r in $(seq 1 "${{ inputs.rounds }}"); do
+            for side in base head; do
+              (cd "$RUNNER_TEMP/ab" && PAIRED_ROUNDS=2000 "$(cat "$GITHUB_WORKSPACE/$side.txt")") | tee "out/$side-$r.txt"
+            done
+          done
+      - name: Summary
+        if: always()
+        run: python3 .github/workflows/bench_summary.py paired out "${{ inputs.base }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-paired
+          path: out/
+
+  end-to-end:
+    name: End to end on net-io (base and head in turn)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Environment
+        run: |
+          { echo '```'; rustc -vV; lscpu | grep -E 'Model name|^CPU\(s\)'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build both sides
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "${{ inputs.base }}"
+          (cd "$RUNNER_TEMP/base/perf" && CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" cargo build --release -q)
+          (cd perf && CARGO_TARGET_DIR="$RUNNER_TEMP/head-target" cargo build --release -q)
+      - name: Run in turn
+        # The runner has 4 CPUs: servers on two, the load generator on two.
+        env:
+          SERVER_CPUS: "0,1"
+          CLIENT_CPUS: "2,3"
+          THREADS: "16"
+        run: |
+          mkdir -p out
+          for r in $(seq 1 "${{ inputs.rounds }}"); do
+            CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" bash "$RUNNER_TEMP/base/perf/ab.sh" handshakes 5 3 tls-net tokio-rustls | tee "out/base-$r.txt"
+            CARGO_TARGET_DIR="$RUNNER_TEMP/head-target" bash perf/ab.sh handshakes 5 3 tls-net tokio-rustls | tee "out/head-$r.txt"
+          done
+      - name: Summary
+        if: always()
+        run: python3 .github/workflows/bench_summary.py end-to-end out "${{ inputs.base }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-end-to-end
+          path: out/
