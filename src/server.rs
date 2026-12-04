@@ -241,6 +241,11 @@ pub(crate) struct ServerState {
     pub(crate) quic_refusal: Option<&'static str>,
 }
 
+/// The refusal when rustls's QUIC check fails on a policy with TLS 1.3.
+#[cfg(feature = "quic")]
+pub(crate) const QUIC_NEEDS_AES_128: &str =
+    "QUIC needs TLS_AES_128_GCM_SHA256 in the policy, for its Initial packets";
+
 /// Why a configuration cannot run QUIC handshakes, or `None` when it can:
 /// QUIC needs TLS 1.3 and an ALPN protocol (RFC 9001 sections 4.2 and 8.1).
 #[cfg(feature = "quic")]
@@ -1468,7 +1473,7 @@ impl ServerBuilder {
         // Every host group must be able to run QUIC, since the group is
         // known only once the ClientHello has arrived.
         #[cfg(feature = "quic")]
-        let quic_refusal = settings
+        let mut quic_refusal = settings
             .iter()
             .find_map(|(alpn, _, _, policy)| quic_refusal(policy, alpn));
         for (group, (alpn, alpn_policy, auth, policy)) in settings.into_iter().enumerate() {
@@ -1562,6 +1567,12 @@ impl ServerBuilder {
             } else {
                 self.limits.max_handshake_bytes
             };
+            // rustls's own check: TLS 1.3 with TLS_AES_128_GCM_SHA256, which
+            // QUIC's Initial packets use (RFC 9001 section 5.2, D-161).
+            #[cfg(feature = "quic")]
+            if quic_refusal.is_none() && config.quic_initial_suite().is_err() {
+                quic_refusal = Some(QUIC_NEEDS_AES_128);
+            }
             configs.push(Arc::new(config));
             groups.push(Group {
                 alpn_required: alpn_policy == AlpnPolicy::Required,

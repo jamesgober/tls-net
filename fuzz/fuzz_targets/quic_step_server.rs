@@ -1,12 +1,13 @@
 #![no_main]
 
 //! Arbitrary bytes as CRYPTO data into a QUIC server session, split into
-//! chunks chosen by the first byte: never panics, and a failed session
-//! hands out nothing more.
+//! chunks chosen by the first byte, all in the Initial space: never
+//! panics, and a failed session hands out nothing more.
 
 use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
+use tls_net::quic::Space;
 use tls_net::{Alpn, KeySource, TlsServer};
 
 fn server() -> &'static TlsServer {
@@ -28,11 +29,11 @@ fuzz_target!(|data: &[u8]| {
     let chunk = usize::from(chunk).max(1);
     let mut session = server().accept_quic(vec![1, 2, 3]).unwrap();
     for part in rest.chunks(chunk) {
-        if session.read_handshake(part).is_err() {
+        if session.read_handshake_in(Space::Initial, part).is_err() {
             assert!(session.is_handshaking());
             let mut out = Vec::new();
             assert!(session.write_handshake(&mut out).is_none() && out.is_empty());
-            assert!(session.read_handshake(part).is_err());
+            assert!(session.read_handshake_in(Space::Initial, part).is_err());
             return;
         }
         let mut out = Vec::new();

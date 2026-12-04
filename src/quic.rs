@@ -11,7 +11,7 @@
 //! ```
 //! # #[cfg(any(feature = "aws-lc", feature = "ring"))] {
 //! use tls_net::{Alpn, TlsClient, TlsServer, TrustAnchors};
-//! use tls_net::quic::KeyChange;
+//! use tls_net::quic::Space;
 //!
 //! let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
 //! let read = |f: &str| std::fs::read(format!("{dir}{f}")).unwrap();
@@ -27,16 +27,22 @@
 //!
 //! let mut c = client.connect_quic("localhost", b"client params".to_vec())?;
 //! let mut s = server.accept_quic(b"server params".to_vec())?;
-//! // Pass CRYPTO data each way until neither side has more to say. A real
-//! // transport sends each piece at its encryption level.
+//! // Pass CRYPTO data each way until neither side has more to say, with the
+//! // packet number space each piece was written in. A real transport sends
+//! // each piece in packets of that space.
+//! let (mut c_space, mut s_space) = (Space::Initial, Space::Initial);
 //! let (mut c_done, mut s_done) = (false, false);
 //! while !(c_done && s_done) {
 //!     let mut out = Vec::new();
-//!     c_done = c.write_handshake(&mut out).is_none() && out.is_empty();
-//!     if !out.is_empty() { s.read_handshake(&out)?; }
+//!     let change = c.write_handshake(&mut out);
+//!     if !out.is_empty() { s.read_handshake_in(c_space, &out)?; }
+//!     c_done = change.is_none() && out.is_empty();
+//!     if let Some(change) = change { c_space = change.space(); }
 //!     let mut out = Vec::new();
-//!     s_done = s.write_handshake(&mut out).is_none() && out.is_empty();
-//!     if !out.is_empty() { c.read_handshake(&out)?; }
+//!     let change = s.write_handshake(&mut out);
+//!     if !out.is_empty() { c.read_handshake_in(s_space, &out)?; }
+//!     s_done = change.is_none() && out.is_empty();
+//!     if let Some(change) = change { s_space = change.space(); }
 //! }
 //! assert!(!c.is_handshaking() && !s.is_handshaking());
 //! assert_eq!(s.peer_transport_parameters(), Some(&b"client params"[..]));
@@ -63,6 +69,7 @@ use crate::server::{CapacitySlot, Group as HostGroup, ServerState};
 use crate::session::{self, SessionState};
 
 /// The alerts tls-net sends on its own refusals.
+const UNEXPECTED_MESSAGE: u8 = 10;
 const UNRECOGNIZED_NAME: u8 = 112;
 const NO_APPLICATION_PROTOCOL: u8 = 120;
 
@@ -76,6 +83,28 @@ pub enum Side {
     Client,
     /// The endpoint that accepted it.
     Server,
+}
+
+/// A QUIC packet number space (RFC 9000 section 12.3): the packets a
+/// piece of CRYPTO data arrived in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    /// Initial packets.
+    Initial,
+    /// Handshake packets.
+    Handshake,
+    /// 0-RTT and 1-RTT packets.
+    ApplicationData,
+}
+
+impl From<Space> for rq::Space {
+    fn from(space: Space) -> Self {
+        match space {
+            Space::Initial => rq::Space::Initial,
+            Space::Handshake => rq::Space::Handshake,
+            Space::ApplicationData => rq::Space::ApplicationData,
+        }
+    }
 }
 
 impl From<Side> for rustls::Side {
@@ -120,7 +149,7 @@ enum Role {
 /// [`TlsServer::accept_quic`](crate::TlsServer::accept_quic) or
 /// [`TlsClient::connect_quic`](crate::TlsClient::connect_quic).
 ///
-/// Feed it the CRYPTO data that arrives with [`read_handshake`](Self::read_handshake),
+/// Feed it the CRYPTO data that arrives with [`read_handshake_in`](Self::read_handshake_in),
 /// take the CRYPTO data to send with [`write_handshake`](Self::write_handshake),
 /// and install the keys each [`KeyChange`] hands out.
 ///
@@ -228,22 +257,43 @@ impl QuicSession {
         })
     }
 
-    /// CRYPTO data received from the peer, in order, at the level it arrived
-    /// at; rustls knows which level it expects. On a server, the bytes before
-    /// the ClientHello is whole are kept and parsed by tls-net first, as over
-    /// TCP.
+    /// CRYPTO data received from the peer, in order, with the packet number
+    /// space of the packets it arrived in. A handshake message must not span
+    /// spaces: data for a new space while a message from the previous one is
+    /// incomplete fails the session with `unexpected_message` (D-159). On a
+    /// server, the ClientHello must arrive in `Initial`; the bytes before it
+    /// is whole are kept and parsed by tls-net first, as over TCP.
     ///
     /// # Errors
     ///
     /// The handshake's error; the session is then failed and
     /// [`alert`](Self::alert) gives the alert to close with, when there is
     /// one. `SessionFailed` on a session that failed earlier.
+    pub fn read_handshake_in(&mut self, space: Space, data: &[u8]) -> Result<(), TlsError> {
+        self.read(Some(space), data)
+    }
+
+    /// As [`read_handshake_in`](Self::read_handshake_in), without the packet
+    /// number space, so a handshake message that spans two spaces goes
+    /// unnoticed. Kept for 0.11.0 callers.
+    ///
+    /// # Errors
+    ///
+    /// As `read_handshake_in`.
+    #[deprecated(
+        since = "0.11.1",
+        note = "use read_handshake_in, which checks that a handshake message does not span packet number spaces"
+    )]
     pub fn read_handshake(&mut self, data: &[u8]) -> Result<(), TlsError> {
+        self.read(None, data)
+    }
+
+    fn read(&mut self, space: Option<Space>, data: &[u8]) -> Result<(), TlsError> {
         if self.state == SessionState::Failed {
             return Err(TlsError::SessionFailed);
         }
         let before = self.state;
-        let r = self.read_inner(data);
+        let r = self.read_inner(space, data);
         if let Err(e) = &r {
             self.fail(e);
         }
@@ -251,18 +301,29 @@ impl QuicSession {
         r
     }
 
-    fn read_inner(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    fn read_inner(&mut self, space: Option<Space>, data: &[u8]) -> Result<(), TlsError> {
         self.received = self.received.saturating_add(data.len());
         if self.received > self.max_received {
             return Err(TlsError::HandshakeTooLarge);
         }
         if self.state == SessionState::Hello {
+            // A ClientHello is only ever sent in Initial packets.
+            if space.is_some_and(|s| s != Space::Initial) {
+                self.alert = Some(UNEXPECTED_MESSAGE);
+                return Err(TlsError::PeerMisbehaved);
+            }
             if !self.hello(data)? {
                 return Ok(());
             }
         } else {
             let conn = self.conn.as_mut().ok_or(TlsError::WrongState)?;
-            conn.read_hs(data).map_err(|e| error::from_rustls(&e))?;
+            let r = match space {
+                Some(space) => conn.read_hs_in_space(data, space.into()),
+                // The 0.11.0 entry point, without a space to check against.
+                #[allow(deprecated)]
+                None => conn.read_hs(data),
+            };
+            r.map_err(|e| error::from_rustls(&e))?;
         }
         if self.state == SessionState::Handshake
             && self.conn.as_ref().is_some_and(|c| !c.is_handshaking())
@@ -359,7 +420,7 @@ impl QuicSession {
             .map_err(|e| error::from_rustls(&e))?;
         let mut conn = rq::Connection::from(conn);
         self.state = SessionState::Handshake;
-        let r = conn.read_hs(&buffered);
+        let r = conn.read_hs_in_space(&buffered, rq::Space::Initial);
         self.conn = Some(conn);
         r.map_err(|e| error::from_rustls(&e))?;
         Ok(true)
@@ -584,6 +645,18 @@ pub enum KeyChange {
         /// The secrets for the next key phases.
         next: Secrets,
     },
+}
+
+impl KeyChange {
+    /// The packet number space the keys are for: what this endpoint writes
+    /// in, and the peer's data arrives in, from here on.
+    #[must_use]
+    pub fn space(&self) -> Space {
+        match self {
+            KeyChange::Handshake { .. } => Space::Handshake,
+            KeyChange::OneRtt { .. } => Space::ApplicationData,
+        }
+    }
 }
 
 impl From<rq::KeyChange> for KeyChange {

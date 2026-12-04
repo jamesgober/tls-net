@@ -3,7 +3,7 @@
 # =============================================================================
 [package]
 name    = "tls-net"
-version = "0.11.0"
+version = "0.11.1"
 
 # Minimum Supported Rust Version (MSRV)
 rust-version = "1.85"
@@ -88,7 +88,7 @@ quic = []
 # The TLS implementation: the one accepted third-party runtime dependency
 # (decision D-001). Default features off: no `log`, no compression, no
 # process-default provider.
-rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12"] }
 
 # rustls's own providers, already in the tree with them: `prebuilt-nasm`
 # reaches aws-lc-rs through this, and the QUIC Retry tag is one AEAD seal
@@ -110,14 +110,14 @@ key-vault = { version = "1.1", optional = true, default-features = false, featur
 
 # The TLS seam traits (TlsAcceptor, TlsSession). net-io 0.7.0 added the
 # verified client key hash that the seam sets on TlsInfo (decisions D-036, D-122).
-net-io = { version = ">=0.7, <0.8", optional = true, default-features = false }
+net-io = { version = ">=0.7, <0.9", optional = true, default-features = false }
 
 
 # DEV DEPENDENCIES
 # #################################
 [dev-dependencies]
 # The net-io server integration for the adapter's end-to-end tests.
-net-io = { version = ">=0.7, <0.8", features = ["tls"] }
+net-io = { version = ">=0.7, <0.9", features = ["tls"] }
 # Property tests.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # Benchmarks (benches/, PLAN section 9); no rayon, no plots.

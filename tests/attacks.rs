@@ -220,6 +220,7 @@ fn against_rustls_server(chain: &str, key: &str, client: &TlsClient) -> Option<T
     #[cfg(feature = "aws-lc")]
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     #[cfg(not(feature = "aws-lc"))]
+    #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
     let provider = rustls::crypto::ring::default_provider();
     let certs = CertificateDer::pem_slice_iter(&data(chain))
         .map(Result::unwrap)
@@ -656,6 +657,7 @@ fn rustls_client_with_chain(
     #[cfg(feature = "aws-lc")]
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     #[cfg(not(feature = "aws-lc"))]
+    #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
     let provider = rustls::crypto::ring::default_provider();
     let mut roots = rustls::RootCertStore::empty();
     for c in CertificateDer::pem_slice_iter(&data("ca.pem")) {
@@ -817,6 +819,7 @@ fn split_ticket_flight(client: &TlsClient) -> (tls_net::ClientSession, Vec<Vec<u
     #[cfg(feature = "aws-lc")]
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     #[cfg(not(feature = "aws-lc"))]
+    #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
     let provider = rustls::crypto::ring::default_provider();
     let certs = CertificateDer::pem_slice_iter(&data("site.pem"))
         .map(Result::unwrap)

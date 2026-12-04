@@ -13,54 +13,68 @@ use std::time::{Duration, Instant};
 
 use common::data;
 use rustls::quic as rq;
-use tls_net::quic::{QuicSession, Side, initial_keys};
+use tls_net::quic::{QuicSession, Side, Space, initial_keys};
 use tls_net::{Alpn, KeySource, TlsClient, TlsServer, TrustAnchors};
 
 /// The two QUIC connection types, behind one shape.
+/// The two QUIC connection types, behind one shape. `write` returns the
+/// packet number space the next writes go in, when it changes.
 trait Hs {
-    fn read(&mut self, data: &[u8]);
-    fn write(&mut self, out: &mut Vec<u8>) -> bool;
+    fn read(&mut self, space: Space, data: &[u8]);
+    fn write(&mut self, out: &mut Vec<u8>) -> Option<Space>;
 }
 
 impl Hs for QuicSession {
-    fn read(&mut self, data: &[u8]) {
-        self.read_handshake(data).unwrap();
+    fn read(&mut self, space: Space, data: &[u8]) {
+        self.read_handshake_in(space, data).unwrap();
     }
-    fn write(&mut self, out: &mut Vec<u8>) -> bool {
-        self.write_handshake(out).is_some()
+    fn write(&mut self, out: &mut Vec<u8>) -> Option<Space> {
+        self.write_handshake(out).map(|c| c.space())
     }
 }
 
 impl Hs for rq::Connection {
-    fn read(&mut self, data: &[u8]) {
-        self.read_hs(data).unwrap();
+    fn read(&mut self, space: Space, data: &[u8]) {
+        let space = match space {
+            Space::Initial => rq::Space::Initial,
+            Space::Handshake => rq::Space::Handshake,
+            Space::ApplicationData => rq::Space::ApplicationData,
+        };
+        self.read_hs_in_space(data, space).unwrap();
     }
-    fn write(&mut self, out: &mut Vec<u8>) -> bool {
-        self.write_hs(out).is_some()
+    fn write(&mut self, out: &mut Vec<u8>) -> Option<Space> {
+        self.write_hs(out).map(|c| match c {
+            rq::KeyChange::Handshake { .. } => Space::Handshake,
+            rq::KeyChange::OneRtt { .. } => Space::ApplicationData,
+        })
     }
 }
 
-fn flush<A: Hs, B: Hs>(from: &mut A, to: &mut B, out: &mut Vec<u8>) -> bool {
+fn flush<A: Hs, B: Hs>(from: &mut A, space: &mut Space, to: &mut B, out: &mut Vec<u8>) -> bool {
     let mut moved = false;
     loop {
         out.clear();
         let change = from.write(out);
         if !out.is_empty() {
             moved = true;
-            to.read(out);
+            to.read(*space, out);
         }
-        if change {
-            moved = true;
-        } else if out.is_empty() {
-            return moved;
+        match change {
+            Some(next) => {
+                moved = true;
+                *space = next;
+            }
+            None if out.is_empty() => return moved,
+            None => {}
         }
     }
 }
 
 fn handshake<A: Hs, B: Hs>(c: &mut A, s: &mut B, out: &mut Vec<u8>) {
+    let (mut cs, mut ss) = (Space::Initial, Space::Initial);
     loop {
-        let a = flush(c, s, out);
-        let b = flush(s, c, out);
+        let a = flush(c, &mut cs, s, out);
+        let b = flush(s, &mut ss, c, out);
         if !a && !b {
             return;
         }

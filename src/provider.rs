@@ -38,10 +38,14 @@ pub(crate) fn parts() -> Option<ProviderParts> {
     })
 }
 
+/// ring has no post-quantum key exchange, and rustls 0.23.48 deprecates
+/// its provider for that reason. It is still the only way to build one;
+/// `aws-lc` is the default and the post-quantum provider (D-160).
 #[cfg(all(feature = "ring", not(feature = "aws-lc")))]
 pub(crate) fn parts() -> Option<ProviderParts> {
     use rustls::crypto::ring as p;
     Some(ProviderParts {
+        #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
         base: p::default_provider(),
         all_suites: p::ALL_CIPHER_SUITES,
         all_groups: p::ALL_KX_GROUPS,

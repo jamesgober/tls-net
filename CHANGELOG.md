@@ -13,6 +13,33 @@
 
 ---
 
+## [0.11.1] - 2026-12-04
+
+Works with net-io 0.8, and with rustls 0.23.48.
+
+### Changed
+
+- net-io may be `>= 0.7, < 0.9`, so an application can pair tls-net with
+  serve-net 0.11 on net-io 0.8. The seam did not change.
+- rustls 0.23.48 or newer.
+- `accept_quic` and `connect_quic` refuse a policy without
+  `TLS_AES_128_GCM_SHA256`: QUIC's Initial packets use it whatever suite the
+  handshake picks, and rustls 0.23.48 would refuse the connection later.
+
+### Added
+
+- `QuicSession::read_handshake_in(space, data)`, with `quic::Space` and
+  `KeyChange::space()`. It checks that a handshake message does not span
+  packet number spaces, and a server takes the ClientHello only in Initial
+  packets. Both fail the session with `unexpected_message`.
+
+### Deprecated
+
+- `QuicSession::read_handshake`: it cannot make that check. Use
+  `read_handshake_in`.
+
+---
+
 ## [0.11.0] - 2026-11-20
 
 QUIC. tls-net now runs the TLS handshake for a QUIC transport and hands out
