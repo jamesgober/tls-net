@@ -18,7 +18,7 @@
 </div>
 <br>
 
-Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.12.0`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`. Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
+Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.13.0`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`. Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
 
 <sub>Copyright &copy; 2026 <strong>James Gober</strong>.</sub>
 
@@ -888,6 +888,7 @@ impl Policy {
     pub fn require_extended_master_secret(self, on: bool) -> Policy;                 // P1 0.3
     pub fn server_order(self, on: bool) -> Policy;                                    // P1 0.3
     pub fn require_post_quantum(self, on: bool) -> Policy;                            // P1 0.4
+    pub fn allow_post_quantum(self, on: bool) -> Policy;                              // P1 0.13 (D-162)
     pub fn max_fragment_size(self, bytes: Option<u16>) -> Result<Policy, TlsError>;   // P2 0.4
     pub fn summary(&self) -> PolicySummary;                                           // P2 0.5
 }
@@ -895,6 +896,8 @@ impl Default for Policy { /* compatible() */ }
 ```
 
 The presets are in PLAN 6.9. Setters validate their own argument: empty lists, duplicates, and `max_fragment_size` below 32 or above 16,384 are `PolicyInvalid`. Lists keep their order (the server's preference). A server on `Policy::internal()` needs `ClientAuth::required` or `pinned`, else `build` is `PolicyInvalid` (D-131). Cross-checks against the provider happen at `build` (FR-8): no suite for an allowed version, a group the provider lacks, post-quantum required with `ring` (`PostQuantumUnavailable`), a FIPS policy outside FIPS mode (`FipsUnavailable`). `Policy::fips()` exists in every build so configuration code compiles the same way everywhere; only a build with feature `fips` can use it (D-084). It allows TLS 1.3 and TLS 1.2 with AES-GCM suites, P-256 and P-384, and the ML-KEM hybrids the FIPS module offers. In a `fips` build every preset leaves out what rustls does not report as approved (ChaCha20, X25519), so `is_fips()` holds for every configuration; naming such an item explicitly is `PolicyInvalid` (D-095). Nothing weaker than these enums can be named, so a weak configuration cannot be written.
+
+Post-quantum key exchange: with `aws-lc` (the default), every preset offers the hybrid X25519MLKEM768 first, and a peer without it falls back to a classic group, so nothing needs configuring. `allow_post_quantum(false)` drops the hybrids, for a peer that mishandles the larger ClientHello they make (about 1.2 KiB more). The cost of turning it off on a server: a client that leads with only a hybrid key share (stock rustls does) needs a HelloRetryRequest, one more round trip. Requiring post-quantum with it off is `PolicyInvalid`. A `ring` build has classic groups only. Tested against a stock rustls client and server both ways (`tests/post_quantum.rs`).
 
 ```rust
 // TLS 1.3 only, ChaCha20 first for clients without AES hardware.
@@ -944,6 +947,7 @@ P2, `0.5.0`.
 pub struct PolicySummary {
     pub versions: Vec<Version>, pub cipher_suites: Vec<CipherSuite>, pub groups: Vec<Group>,
     pub extended_master_secret: bool, pub server_order: bool, pub post_quantum_required: bool,
+    pub post_quantum_allowed: bool,                                                    // 0.13
     pub max_fragment_size: Option<u16>, pub fips: bool,
 }
 impl fmt::Display for PolicySummary { /* one line for logs and audits */ }

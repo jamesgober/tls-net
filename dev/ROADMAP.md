@@ -133,6 +133,16 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [ ] Waits on a quiet machine: the performance re-tune against the 0.6 baselines, CPU per handshake on net-io 0.8 (D-106), and the 24-hour soak. The shared build machine runs other work, which makes those numbers unreliable.
 - [ ] Waits on another failure to learn from: the back-channel failure seen once in CI on PR 9; the test prints what it needs when it happens again (D-139).
 
+## v0.13.0 - Post-quantum switch (DONE, 2026-12-04)
+- [x] `Policy::allow_post_quantum` (D-162); the hybrid stays the default with classic fallback.
+- [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
+
+## Measurement on CI
+The shared machine is noisy, so CI measures (standing rule).
+- [ ] Performance re-tune: a same-job A/B on GitHub Actions, the 0.6 baseline against main, built and run in one job, interleaved, three repeats, medians and spread.
+- [ ] CPU per handshake on net-io 0.8 against tokio-rustls, the same way.
+- [ ] The 24-hour soak as chained GitHub Actions runs of 5.5 hours each, carrying state forward; at most two long jobs at a time.
+
 ## v1.0.0 - Stable (James's explicit go)
 - [ ] Full audit recorded in `docs/STABILITY-1.0.md` (API, docs, tests, benchmarks, security).
 - [ ] Every end-to-end target of PLAN section 9 met, including the two carried from 0.6 (D-106).

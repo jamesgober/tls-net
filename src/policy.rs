@@ -286,6 +286,8 @@ pub struct PolicySummary {
     pub server_order: bool,
     /// Only post-quantum groups.
     pub post_quantum_required: bool,
+    /// Post-quantum groups may be offered (0.13; on unless turned off).
+    pub post_quantum_allowed: bool,
     /// Plaintext bytes per record, if lowered.
     pub max_fragment_size: Option<u16>,
     /// The FIPS preset.
@@ -354,6 +356,8 @@ pub struct Policy {
     ems: bool,
     server_order: bool,
     post_quantum: bool,
+    /// Post-quantum groups may be used (`allow_post_quantum`, D-162).
+    post_quantum_allowed: bool,
     max_fragment: Option<u16>,
     preset: Preset,
 }
@@ -398,6 +402,7 @@ impl Policy {
             ems: true,
             server_order: true,
             post_quantum: false,
+            post_quantum_allowed: true,
             max_fragment: None,
             preset,
         }
@@ -470,10 +475,12 @@ impl Policy {
                 .iter()
                 .copied()
                 .filter(|g| !self.post_quantum || g.is_post_quantum())
+                .filter(|g| self.post_quantum_allowed || !g.is_post_quantum())
                 .collect(),
             extended_master_secret: self.ems,
             server_order: self.server_order,
             post_quantum_required: self.post_quantum,
+            post_quantum_allowed: self.post_quantum_allowed,
             max_fragment_size: self.max_fragment,
             fips: self.preset == Preset::Fips,
         }
@@ -542,6 +549,25 @@ impl Policy {
     #[must_use]
     pub fn require_post_quantum(mut self, on: bool) -> Policy {
         self.post_quantum = on;
+        self
+    }
+
+    /// Whether post-quantum hybrid groups (X25519MLKEM768, and
+    /// secp256r1MLKEM768 in the FIPS preset) may be used. On by default:
+    /// they are offered first, and a peer without them falls back to a
+    /// classic group. Off drops them, for a peer that mishandles the larger
+    /// ClientHello they make. Building a policy that requires post-quantum
+    /// with it off fails with `PolicyInvalid` (D-162).
+    ///
+    /// ```
+    /// use tls_net::{Group, Policy};
+    /// let classic = Policy::compatible().allow_post_quantum(false);
+    /// assert!(!classic.summary().groups.contains(&Group::X25519MlKem768));
+    /// assert!(Policy::compatible().summary().groups.contains(&Group::X25519MlKem768));
+    /// ```
+    #[must_use]
+    pub fn allow_post_quantum(mut self, on: bool) -> Policy {
+        self.post_quantum_allowed = on;
         self
     }
 
@@ -618,9 +644,17 @@ impl Policy {
                 });
             }
         }
+        if self.post_quantum && !self.post_quantum_allowed {
+            return Err(TlsError::PolicyInvalid {
+                reason: "post-quantum is required but not allowed",
+            });
+        }
         let mut kx_groups = Vec::new();
         for g in &self.groups {
             if self.post_quantum && !g.is_post_quantum() {
+                continue;
+            }
+            if !self.post_quantum_allowed && g.is_post_quantum() {
                 continue;
             }
             match parts
