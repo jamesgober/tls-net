@@ -86,9 +86,9 @@ All numbers were measured on Windows and on WSL2. There are no bare-metal Linux 
 - **Conformance:** testssl.sh and tlsfuzzer run weekly in CI. One finding was fixed (D-110).
 - **Miri and loom:** both run in CI.
 - **Adversarial review:** done at 0.9.0 with three independent reviewers, and every finding was fixed test-first. 0.10.0 fixed a host policy bypass, expiry thresholds for short-lived certificates, and five smaller bugs, each with a regression test (D-143 to D-152).
-- **Dependencies:** rustls is the only third-party runtime dependency. Cryptography goes through crypt-io. At 0.9.1 every dependency is on its newest stable release: rustls 0.23.46, aws-lc-rs 1.19.0, ring 0.17.14, webpki-roots 1.0.11, rustls-platform-verifier 0.7.1, crypt-io 1.5.0, key-vault 1.1.0, net-io 0.7.1.
+- **Dependencies:** rustls is the only third-party runtime dependency; cryptography otherwise goes through crypt-io, and aws-lc-rs or ring (rustls's own providers) are called directly once, for the QUIC Retry tag (D-155). At 0.12.0 every dependency is on its newest stable release: rustls 0.23.48, aws-lc-rs 1.19.0, ring 0.17.14, webpki-roots 1.0.12, rustls-platform-verifier 0.7.1, crypt-io 1.8.0, key-vault 1.2.0, net-io 0.8.7. `cargo audit` reports nothing and `cargo deny` passes (2026-12-04).
 - **Unsafe code:** `#![forbid(unsafe_code)]`.
-- **Still to do before 1.0:** re-run the security review over the 0.9.x changes (threat table, attack tests, footprint, audit, deny). This is a 0.9.x item.
+- **Security checks re-run for 0.12.0** over the 0.9.1 to 0.11.1 changes: every fix from D-143 to D-161 has a test (the lazy peer identity's, D-149, added in 0.12.0), T-31 and T-32 their attack tests, the footprint is unchanged (`dev/PLAN.md` 7.2), and audit and deny are clean.
 
 ---
 
@@ -124,6 +124,12 @@ Kept, with reasons:
 
 ---
 
+## Done in 0.12.0
+
+- The edge-case list of PLAN section 10, written out in [`tests/EDGE-CASES.md`](../tests/EDGE-CASES.md): 80 groups, each covered by named tests or with its reason. Writing it found five untested parser refusals, the HelloRetryRequest path, the default-certificate path for an unknown name, and the lazy peer identity (D-149); each now has a test.
+- The security checks over the 0.9.x to 0.11 changes (see Security).
+- [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
+
 ## Open work before 1.0
 
 Technical items tls-net closes itself, in 0.9.x:
@@ -131,11 +137,8 @@ Technical items tls-net closes itself, in 0.9.x:
 | Item | Plan |
 |---|---|
 | The back-channel test failure seen once in CI on PR 9 | It is most likely the server refusing a valid peer: a TLS 1.3 client learns of a refusal as a reset on its first write. The test now prints the server's events, the socket error, and the alert when one arrives (D-139), so the next failure names the cause. It stays open until explained (ROADMAP 0.9.x) |
-| The edge-case list of PLAN section 10 (59 groups) | Not in the repository. It will be written out as a checklist next to the tests and checked off against them |
 | Performance re-tune against the 0.6 baselines; the SNI wildcard lookup | `perf/` and criterion on a quiet machine. The shared build machine has been under heavy load from other work |
-| Security review re-run | Over the 0.9.x changes |
-| `docs/ARCHITECTURE.md` | Required by 1.0 and not written yet; the design lives in `dev/PLAN.md` section 6 and is to be condensed into it |
-| CPU per handshake on net-io 0.8 | Measure with `perf/` when net-io 0.8 is released |
+| CPU per handshake on net-io 0.8 | net-io 0.8 is released and tls-net 0.11.1 runs on it; measure with `perf/` on a quiet machine |
 | 24-hour soak | `perf/soak.sh` for 24 hours on a machine that stays up |
 
 ---

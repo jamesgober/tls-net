@@ -13,6 +13,30 @@
 
 ---
 
+## [0.12.0] - 2026-12-04
+
+Pre-1.0 checks. No API change.
+
+### Added
+
+- `tests/EDGE-CASES.md`: the edge-case list, 80 groups from the ClientHello
+  parser to QUIC, each with the tests that cover it.
+- Tests for what writing it turned up untested: the ClientHello body checks
+  (a session ID over 32 bytes, an empty or odd cipher list, compression
+  without null, a wrong extensions length, bad ALPN lists), a
+  HelloRetryRequest handshake with ALPN checked on the second hello, and an
+  unknown name served the default certificate, and the peer identity built
+  only when read. All passed as written; no code needed changing.
+- `docs/ARCHITECTURE.md`: how tls-net is built and how a connection moves
+  through it.
+
+### Security
+
+- Dependency audit and `cargo deny` re-run: nothing reported. The runtime
+  dependency tree is unchanged since 0.10.
+
+---
+
 ## [0.11.1] - 2026-12-04
 
 Works with net-io 0.8, and with rustls 0.23.48.

@@ -69,6 +69,41 @@ fn test_handshake_tls13_default_policies_complete() {
     assert_eq!(server.stats().in_progress, 0);
 }
 
+/// A client whose key shares are all for groups the server does not take
+/// gets a HelloRetryRequest; the handshake completes on the second hello,
+/// with ALPN checked again on it (D-127).
+#[test]
+fn test_hello_retry_request_completes_with_alpn() {
+    use tls_net::{AlpnPolicy, Group};
+    let p256_only = Policy::compatible().groups(&[Group::Secp256r1]).unwrap();
+    let server = site()
+        .policy(p256_only)
+        .alpn(&[Alpn::H2])
+        .alpn_policy(AlpnPolicy::Required)
+        .build()
+        .unwrap();
+    for chunk in [usize::MAX, 7] {
+        // A new client each time, so the second is not a resumption.
+        let client = client(Policy::client_default(), &[Alpn::H2]);
+        let p = connect(&server, &client, "localhost", chunk);
+        assert!(
+            p.s.complete && p.c.complete,
+            "{:?} {:?}",
+            p.s.error,
+            p.c.error
+        );
+        let si = p.server.info().unwrap();
+        assert_eq!(si.kind, HandshakeKind::FullWithHelloRetry);
+        assert_eq!(
+            p.client.info().unwrap().kind,
+            HandshakeKind::FullWithHelloRetry
+        );
+        assert_eq!(si.group, Some(Group::Secp256r1));
+        assert_eq!(si.alpn, Some(b"h2".as_slice()));
+    }
+    assert_eq!(server.stats().in_progress, 0);
+}
+
 #[test]
 fn test_handshake_byte_at_a_time_same_result() {
     let server = site().build().unwrap();
@@ -214,6 +249,31 @@ fn test_unknown_name_refused_with_unrecognized_name_t25() {
     assert_eq!(p.c.error, Some(TlsError::AlertReceived { alert: 112 }));
     let ok = connect(&server, &client, "localhost", usize::MAX);
     assert!(ok.c.complete);
+}
+
+/// The default for a public server: an unknown name gets the default
+/// certificate, and the client refuses it for the wrong name. The server
+/// sends no `unrecognized_name`.
+#[test]
+fn test_unknown_name_served_the_default_certificate() {
+    let server = site()
+        .unknown_name(UnknownName::UseDefault)
+        .build()
+        .unwrap();
+    let client = client(Policy::client_default(), &[]);
+    let p = connect(&server, &client, "unknown.test", usize::MAX);
+    assert_eq!(
+        p.c.error,
+        Some(TlsError::PeerCertificateInvalid(
+            tls_net::CertificateProblem::NameMismatch
+        ))
+    );
+    assert_ne!(p.s.error, Some(TlsError::UnknownServerName));
+    assert_ne!(
+        p.server.state(),
+        SessionState::Hello,
+        "the hello was served"
+    );
 }
 
 #[test]
