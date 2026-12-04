@@ -514,6 +514,8 @@ With both `aws-lc` and `ring` on, aws-lc-rs is used and `provider_name()` says s
 
 Resolved with `cargo tree` on 2026-11-04 for the default features: rustls 0.23.46, rustls-pki-types 1.15.1, rustls-webpki 0.103.16, untrusted 0.9.0, subtle 2.6.1, zeroize 1.9.1, once_cell 1.21.4, aws-lc-rs 1.19.0, aws-lc-sys 0.47.0 (C and assembly), webpki-roots 1.0.11 (CDLA-Permissive-2.0, data); first party crypt-io 1.2.2 (with the RustCrypto chacha20poly1305, sha2, hkdf crates and mod-rand) and key-vault 1.1.0 (with blake3, getrandom 0.2, zeroize, and the platform crates libc or windows-sys). Build-only: cc and its helpers for aws-lc-sys. With `ring` instead: ring 0.17.14 (C and assembly) replaces aws-lc-rs and aws-lc-sys.
 
+Resolved again on 2026-12-04 for 0.12.0, minimal aws-lc build: rustls 0.23.48, rustls-pki-types 1.16.0, rustls-webpki 0.103.17, untrusted, subtle, zeroize, once_cell, aws-lc-rs 1.19.0, aws-lc-sys 0.47.0, and crypt-io 1.8.0 with its RustCrypto crates (chacha20poly1305, sha2 and their support crates); 32 crates with tls-net. No crate entered the runtime tree since 0.10; `quic` adds none (aws-lc-rs and ring were already there through rustls, D-155).
+
 How the exception is contained:
 
 1. Only tls-net depends on rustls. Every other crate depends on tls-net's types.
@@ -603,7 +605,7 @@ Benchmarks (criterion, `benches/`): `hello_parse`, `ja4`, `sni_lookup`, `step_re
 | attack | one per threat T-1 to T-30, in `tests/attacks/` |
 | known answers | JA4 and JA3 against the published examples; RFC 9266 exporter values against another implementation; MD5 against RFC 1321 |
 
-The full edge-case list (59 groups: parser, sessions and buffers, certificates and keys, SNI and reload, tickets, client side, concurrency) is kept with the tests and checked off in the 1.0 audit.
+The full edge-case list is kept with the tests, in `tests/EDGE-CASES.md` (80 groups: parser, sessions and buffers, certificates and keys, SNI and reload, tickets, client side, concurrency, QUIC), and checked off in the 1.0 audit.
 
 ## 11. Defence ideas
 

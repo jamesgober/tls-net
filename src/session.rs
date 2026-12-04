@@ -1407,3 +1407,64 @@ pub(crate) fn report_failure(
         stage,
     });
 }
+
+#[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
+mod tests {
+    use super::*;
+    use crate::{ClientAuth, KeySource, TlsClient, TlsServer, TrustAnchors};
+
+    fn data(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// Runs both sessions until neither moves; true when both completed.
+    fn pump(s: &mut ServerSession, c: &mut ClientSession) -> bool {
+        let (mut to_s, mut to_c) = (Vec::new(), Vec::new());
+        let mut out = vec![0u8; MIN_OUTPUT_BUFFER];
+        let (mut s_done, mut c_done) = (false, false);
+        for _ in 0..64 {
+            let p = c.step(&mut to_c, &mut out).unwrap();
+            let (n, w) = (p.consumed, p.written);
+            c_done |= p.event == Event::HandshakeComplete;
+            to_c.drain(..n);
+            to_s.extend_from_slice(&out[..w]);
+            let p = s.step(&mut to_s, &mut out).unwrap();
+            let (n, w) = (p.consumed, p.written);
+            s_done |= p.event == Event::HandshakeComplete;
+            to_s.drain(..n);
+            to_c.extend_from_slice(&out[..w]);
+            if s_done && c_done && to_s.is_empty() && to_c.is_empty() {
+                break;
+            }
+        }
+        s_done && c_done
+    }
+
+    /// The peer identity is built on the first `info()` call, never by the
+    /// completion counters and events (D-104, D-149).
+    #[test]
+    fn test_peer_identity_built_only_when_read() {
+        let ca = || TrustAnchors::from_pem(&data("ca.pem")).unwrap();
+        let server = TlsServer::builder()
+            .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
+            .unwrap()
+            .client_auth(ClientAuth::required(ca()))
+            .build()
+            .unwrap();
+        let client = TlsClient::builder()
+            .trust(ca())
+            .client_certificate(&data("client.pem"), KeySource::Pem(&data("client.key")))
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut s = server.accept().unwrap();
+        let mut c = client.connect("localhost").unwrap();
+        assert!(pump(&mut s, &mut c));
+        assert_eq!(server.stats().handshakes_full, 1);
+        assert!(s.peer.get().is_none() && c.peer.get().is_none());
+        let peer = s.info().unwrap().peer.unwrap().spki_sha256;
+        assert!(s.peer.get().is_some_and(Option::is_some));
+        assert!(c.info().unwrap().peer.is_some());
+        assert_eq!(s.info().unwrap().peer.unwrap().spki_sha256, peer);
+    }
+}

@@ -1374,6 +1374,61 @@ pub(crate) mod tests {
         assert!(complete(&ip).normalized_server_name().is_none());
     }
 
+    /// Every structural check of the hello body: a session ID over 32
+    /// bytes, a cipher list empty or of odd length, compression methods
+    /// without null, an extensions block longer or shorter than its length
+    /// says, and ALPN lists that are empty, hold an empty name, or overrun.
+    #[test]
+    fn test_parse_body_structure_refusals() {
+        let l = HelloLimits::new();
+        let refused = |records: Vec<u8>| parse_client_hello(&records, &l).unwrap_err();
+        let mut b = HelloBuilder::new();
+        b.session_id = vec![0; 33];
+        assert_eq!(refused(b.records(16_384)), TlsError::HelloMalformed);
+        for ciphers in [vec![], vec![0x1301u16]] {
+            let mut b = HelloBuilder::new();
+            b.ciphers = ciphers;
+            let mut msg = b.body();
+            if b.ciphers.len() == 1 {
+                // One cipher, its length field made odd.
+                let at = 4 + 2 + 32 + 1 + 32;
+                msg[at + 1] = 3;
+            }
+            assert_eq!(
+                refused(wrap(&msg)),
+                TlsError::HelloMalformed,
+                "{:?}",
+                b.ciphers
+            );
+        }
+        // Compression methods [1, 1]: one method, not null.
+        let mut msg = HelloBuilder::new().body();
+        let at = 4 + 2 + 32 + 1 + 32 + 2 + 4;
+        assert_eq!(&msg[at..at + 2], &[1, 0]);
+        msg[at + 1] = 1;
+        assert_eq!(refused(wrap(&msg)), TlsError::HelloMalformed);
+        // The extensions block's length one more, and one less, than it is.
+        for delta in [1i32, -1] {
+            let mut msg = HelloBuilder::new().sni(b"a.test").body();
+            let at = 4 + 2 + 32 + 1 + 32 + 2 + 4 + 2;
+            let len = i32::from(u16::from_be_bytes([msg[at], msg[at + 1]])) + delta;
+            msg[at..at + 2].copy_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+            assert_eq!(refused(wrap(&msg)), TlsError::HelloMalformed, "{delta}");
+        }
+        for alpn in [vec![0, 0], vec![0, 1, 0], vec![0, 3, 5, b'h', b'2']] {
+            let h = HelloBuilder::new().ext(16, alpn.clone()).records(16_384);
+            assert_eq!(refused(h), TlsError::HelloMalformed, "{alpn:?}");
+        }
+    }
+
+    /// One record around a handshake message.
+    fn wrap(msg: &[u8]) -> Vec<u8> {
+        let mut out = vec![22, 3, 1];
+        out.extend(u16::try_from(msg.len()).unwrap().to_be_bytes());
+        out.extend(msg);
+        out
+    }
+
     #[test]
     fn test_parse_trailing_bytes_refused() {
         let mut h = HelloBuilder::new().records(16_384);
