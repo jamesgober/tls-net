@@ -138,10 +138,10 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
 
 ## Measurement on CI
-The shared machine is noisy, so CI measures (standing rule).
-- [ ] Performance re-tune: a same-job A/B on GitHub Actions, the 0.6 baseline against main, built and run in one job, interleaved, three repeats, medians and spread.
-- [ ] CPU per handshake on net-io 0.8 against tokio-rustls, the same way.
-- [ ] The 24-hour soak as chained GitHub Actions runs of 5.5 hours each, carrying state forward; at most two long jobs at a time.
+The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
+- [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.
+- [ ] CPU per handshake on net-io 0.8 against tokio-rustls (D-106): the end-to-end A/B.
+- [ ] The 24-hour soak: no memory growth within a run, steady levels alike across runs, no failed handshakes.
 
 ## v1.0.0 - Stable (James's explicit go)
 - [ ] Full audit recorded in `docs/STABILITY-1.0.md` (API, docs, tests, benchmarks, security).
