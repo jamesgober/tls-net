@@ -754,7 +754,12 @@ impl ClientBuilder {
             config.key_log = Arc::new(crate::server::KeyLogAdapter(Arc::clone(sink)));
         }
         #[cfg(feature = "quic")]
-        let quic_refusal = crate::server::quic_refusal(&self.policy, &self.alpn);
+        let quic_refusal = crate::server::quic_refusal(&self.policy, &self.alpn).or_else(|| {
+            config
+                .check_quic()
+                .is_err()
+                .then_some(crate::server::QUIC_NEEDS_AES_128)
+        });
         Ok(TlsClient {
             inner: Arc::new(Inner {
                 config: Arc::new(config),

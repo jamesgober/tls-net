@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::data;
-use tls_net::quic::{KeyChange, Keys, QuicSession, Secrets, Side, initial_keys, retry_tag};
+use tls_net::quic::{KeyChange, Keys, QuicSession, Secrets, Side, Space, initial_keys, retry_tag};
 use tls_net::{
     Alpn, ClientAuth, HandshakeKind, HandshakeLimits, HelloContext, HelloHook, HelloLimits,
     HelloVerdict, HostPolicy, KeySource, Policy, RefuseReason, SessionState, TlsClient, TlsError,
@@ -56,15 +56,27 @@ fn client() -> TlsClient {
     client_with(&[alpn(b"h3")])
 }
 
-/// What one endpoint received from the handshake.
-#[derive(Default)]
+/// What one endpoint received from the handshake, and the packet number
+/// space it writes in.
 struct Got {
     handshake: Option<Keys>,
     one_rtt: Option<(Keys, Secrets)>,
+    space: Space,
+}
+
+impl Default for Got {
+    fn default() -> Self {
+        Got {
+            handshake: None,
+            one_rtt: None,
+            space: Space::Initial,
+        }
+    }
 }
 
 impl Got {
     fn take(&mut self, change: KeyChange) {
+        self.space = change.space();
         match change {
             KeyChange::Handshake { keys } => self.handshake = Some(keys),
             KeyChange::OneRtt { keys, next } => self.one_rtt = Some((keys, next)),
@@ -87,7 +99,8 @@ fn flush(
         if !out.is_empty() {
             moved = true;
             for piece in out.chunks(chunk) {
-                to.read_handshake(piece).map_err(|e| (true, e))?;
+                to.read_handshake_in(got.space, piece)
+                    .map_err(|e| (true, e))?;
             }
         }
         match change {
@@ -448,7 +461,10 @@ fn test_alpn_mismatch_fails_with_alert_120() {
     assert_eq!(s.state(), SessionState::Failed);
     let mut out = Vec::new();
     assert!(s.write_handshake(&mut out).is_none() && out.is_empty());
-    assert_eq!(s.read_handshake(b"x"), Err(TlsError::SessionFailed));
+    assert_eq!(
+        s.read_handshake_in(Space::Initial, b"x"),
+        Err(TlsError::SessionFailed)
+    );
     assert_eq!(srv.stats().in_progress, 0);
     assert_eq!(srv.stats().handshakes_failed, 1);
 }
@@ -467,7 +483,9 @@ fn hello_without_alpn() -> Vec<u8> {
 fn test_hello_without_alpn_refused_with_alert_120() {
     let srv = server();
     let mut s = srv.accept_quic(vec![]).unwrap();
-    let e = s.read_handshake(&hello_without_alpn()).unwrap_err();
+    let e = s
+        .read_handshake_in(Space::Initial, &hello_without_alpn())
+        .unwrap_err();
     assert_eq!(e, TlsError::NoApplicationProtocol);
     assert_eq!(s.alert(), Some(120));
     assert_eq!(srv.stats().hello_refusals, 1);
@@ -480,7 +498,7 @@ fn test_record_framed_hello_is_malformed_without_an_alert() {
     record.extend_from_slice(&hello_without_alpn());
     let mut s = server().accept_quic(vec![]).unwrap();
     assert_eq!(
-        s.read_handshake(&record).unwrap_err(),
+        s.read_handshake_in(Space::Initial, &record).unwrap_err(),
         TlsError::HelloMalformed
     );
     assert_eq!(s.alert(), None);
@@ -495,7 +513,8 @@ fn test_hello_over_budget_refused() {
     let mut s = srv.accept_quic(vec![]).unwrap();
     // A handshake header announcing a 1,000-byte ClientHello.
     assert_eq!(
-        s.read_handshake(&[1, 0, 0x03, 0xe8]).unwrap_err(),
+        s.read_handshake_in(Space::Initial, &[1, 0, 0x03, 0xe8])
+            .unwrap_err(),
         TlsError::HelloTooLarge
     );
     assert_eq!(srv.stats().hello_refusals, 1);
@@ -508,9 +527,10 @@ fn test_handshake_budget_applies() {
         .build()
         .unwrap();
     let mut s = srv.accept_quic(vec![]).unwrap();
-    s.read_handshake(&[1, 0, 0x02]).unwrap();
+    s.read_handshake_in(Space::Initial, &[1, 0, 0x02]).unwrap();
     assert_eq!(
-        s.read_handshake(&vec![0; 5000]).unwrap_err(),
+        s.read_handshake_in(Space::Initial, &vec![0; 5000])
+            .unwrap_err(),
         TlsError::HandshakeTooLarge
     );
 }
@@ -623,6 +643,100 @@ fn test_capacity_gate_and_slot_release() {
     handshake(&mut c, &mut s).unwrap();
     assert_eq!(srv.stats().in_progress, 0, "released at completion");
     assert!(srv.accept_quic(vec![]).is_ok());
+}
+
+#[test]
+fn test_policy_without_aes_128_gcm_refused_at_construction() {
+    // QUIC's Initial packets use TLS_AES_128_GCM_SHA256 whatever the
+    // negotiated suite, so a policy without it cannot run QUIC.
+    let aes256 = Policy::modern()
+        .cipher_suites(&[tls_net::CipherSuite::Tls13Aes256GcmSha384])
+        .unwrap();
+    let srv = server_builder().policy(aes256.clone()).build().unwrap();
+    assert!(matches!(
+        srv.accept_quic(vec![]).unwrap_err(),
+        TlsError::PolicyInvalid { .. }
+    ));
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .policy(aes256)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        cl.connect_quic("localhost", vec![]).unwrap_err(),
+        TlsError::PolicyInvalid { .. }
+    ));
+}
+
+/// The client's ClientHello as it writes it, in the Initial space.
+fn client_hello(c: &mut QuicSession) -> Vec<u8> {
+    let mut hello = Vec::new();
+    assert!(c.write_handshake(&mut hello).is_none());
+    hello
+}
+
+#[test]
+fn test_client_hello_outside_initial_refused() {
+    let srv = server();
+    let mut c = client().connect_quic("localhost", vec![]).unwrap();
+    let hello = client_hello(&mut c);
+    let mut s = srv.accept_quic(vec![]).unwrap();
+    assert_eq!(
+        s.read_handshake_in(Space::Handshake, &hello).unwrap_err(),
+        TlsError::PeerMisbehaved
+    );
+    assert_eq!(s.alert(), Some(10));
+    assert_eq!(srv.stats().in_progress, 0);
+}
+
+#[test]
+fn test_handshake_message_spanning_spaces_refused() {
+    // The ServerHello split, its second half claimed to arrive in Handshake
+    // packets: a message must not span packet number spaces.
+    let srv = server();
+    let mut c = client().connect_quic("localhost", vec![]).unwrap();
+    let mut s = srv.accept_quic(vec![]).unwrap();
+    s.read_handshake_in(Space::Initial, &client_hello(&mut c))
+        .unwrap();
+    let mut server_hello = Vec::new();
+    assert!(matches!(
+        s.write_handshake(&mut server_hello),
+        Some(KeyChange::Handshake { .. })
+    ));
+    let half = server_hello.len() / 2;
+    c.read_handshake_in(Space::Initial, &server_hello[..half])
+        .unwrap();
+    assert!(
+        c.read_handshake_in(Space::Handshake, &server_hello[half..])
+            .is_err()
+    );
+    assert_eq!(c.alert(), Some(10));
+    let mut out = Vec::new();
+    assert!(c.write_handshake(&mut out).is_none() && out.is_empty());
+}
+
+#[test]
+#[allow(deprecated, reason = "the 0.11.0 entry point still works")]
+fn test_read_handshake_without_a_space_still_works() {
+    let mut c = client().connect_quic("localhost", vec![1]).unwrap();
+    let mut s = server().accept_quic(vec![2]).unwrap();
+    for _ in 0..8 {
+        let mut out = Vec::new();
+        let _ = c.write_handshake(&mut out);
+        if !out.is_empty() {
+            s.read_handshake(&out).unwrap();
+        }
+        let mut out = Vec::new();
+        while s.write_handshake(&mut out).is_some() {
+            c.read_handshake(&out).unwrap();
+            out.clear();
+        }
+        if !out.is_empty() {
+            c.read_handshake(&out).unwrap();
+        }
+    }
+    assert!(!c.is_handshaking() && !s.is_handshaking());
 }
 
 /// RFC 9001 appendix A.5: the ChaCha20-Poly1305 key schedule and the
@@ -740,9 +854,15 @@ mod key_update {
     #[test]
     fn test_next_packet_keys_follow_the_quic_ku_chain() {
         let log = Arc::new(Log::default());
+        // ChaCha20 first, in the server's order; QUIC also needs
+        // TLS_AES_128_GCM_SHA256 for its Initial packets.
         let chacha = Policy::modern()
-            .cipher_suites(&[tls_net::CipherSuite::Tls13ChaCha20Poly1305Sha256])
-            .unwrap();
+            .cipher_suites(&[
+                tls_net::CipherSuite::Tls13ChaCha20Poly1305Sha256,
+                tls_net::CipherSuite::Tls13Aes128GcmSha256,
+            ])
+            .unwrap()
+            .server_order(true);
         let srv = server_builder()
             .policy(chacha)
             .dangerous_key_log(log.clone())
@@ -751,6 +871,10 @@ mod key_update {
         let mut c = client().connect_quic("localhost", vec![]).unwrap();
         let mut s = srv.accept_quic(vec![]).unwrap();
         let (cg, sg) = handshake(&mut c, &mut s).unwrap();
+        assert_eq!(
+            s.negotiated_suite(),
+            Some(tls_net::CipherSuite::Tls13ChaCha20Poly1305Sha256)
+        );
         let hkdf = suite().hkdf_provider;
         let mut client_secret = log.secret("CLIENT_TRAFFIC_SECRET_0");
         let mut server_secret = log.secret("SERVER_TRAFFIC_SECRET_0");

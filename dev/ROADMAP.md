@@ -51,7 +51,7 @@ Exit: smtp-net-shaped STARTTLS and implicit TLS flows against a scripted relay a
 - [x] Hand-off between two processes and the platform verifier on all three operating systems (D-093); STARTTLS against a scripted relay and a public relay.
 
 ## Standing: net-io releases
-When net-io publishes a release outside the seam range (`>= 0.7, < 0.8` today, D-036, D-122), read its changelog for seam changes and ship a tls-net patch release that widens the range (or adapts the seam) without waiting for the next milestone, so serve-net and smtp-net can move with net-io. The `net-io-range` CI job keeps checking the lowest release of the range.
+When net-io publishes a release outside the seam range (`>= 0.7, < 0.9` today, D-036, D-122, D-158), read its changelog for seam changes and ship a tls-net patch release that widens the range (or adapts the seam) without waiting for the next milestone, so serve-net and smtp-net can move with net-io. The `net-io-range` CI job keeps checking the lowest release of the range.
 
 ## v0.6.0 - Optimisation
 Exit: every bench of PLAN section 9 with committed baselines; the end-to-end comparison against tokio plus tokio-rustls published; the 20% target met, or the gap explained with a plan, and 0.6 does not close until it is met; per-signature custody cost measured; `docs/PERFORMANCE.md` written.
@@ -117,6 +117,12 @@ Exit: quic-net can run a QUIC version 1 handshake through tls-net without a rust
 - [x] Fuzz targets `quic_hello_parse`, `quic_step_server`, `quic_step_client`, seeded from real handshakes.
 - [ ] 0-RTT (`zero_rtt_keys`, `is_early_data_accepted`, `reject_early_data`) once quic-net runs the first handshake end to end.
 - [ ] QUIC version 2 (RFC 9369) when quic-net needs it.
+
+## v0.11.1 - net-io 0.8 (DONE, 2026-12-04)
+- [x] net-io `>= 0.7, < 0.9` (D-158); the gate on net-io 0.7.1 and 0.8.7.
+- [x] rustls 0.23.48: `QuicSession::read_handshake_in` with the packet number space (D-159); the ring provider's deprecation (D-160); QUIC refused without `TLS_AES_128_GCM_SHA256` (D-161).
+- [x] `perf/` accepts the same net-io range, so the harness and tls-net share one net-io; it builds on net-io 0.8.7 unchanged.
+- [ ] Post-quantum and ring: rustls deprecated its ring provider because ring has no ML-KEM. If rustls 0.24 drops it, the `ring` feature goes in the same tls-net release, with a migration note; if ring gains ML-KEM, the deprecation and the allow go.
 
 ## v1.0.0 - Stable (James's explicit go)
 - [ ] Full audit recorded in `docs/STABILITY-1.0.md` (API, docs, tests, benchmarks, security).

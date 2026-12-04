@@ -70,7 +70,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
 
   net-io-range:
-    # tls-net accepts net-io >= 0.7, < 0.8 (decisions D-036, D-122): build against
+    # tls-net accepts net-io >= 0.7, < 0.9 (decisions D-036, D-122, D-158): build against
     # the lowest release of the range as well as the newest.
     name: net-io lowest supported release
     runs-on: ubuntu-latest

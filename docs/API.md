@@ -18,7 +18,7 @@
 </div>
 <br>
 
-Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.11.0`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`. Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
+Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.11.1`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`. Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
 
 <sub>Copyright &copy; 2026 <strong>James Gober</strong>.</sub>
 
@@ -1678,7 +1678,7 @@ impl net_io::TlsSession for ClientSession { /* same */ }
 impl From<&TlsError> for net_io::TlsError { /* kind, code, alert */ }
 ```
 
-Type conversions only: no extra state, no allocation. Works with net-io `>= 0.7, < 0.8` (D-036, D-122; tls-net 0.7.x accepts `>= 0.4`). Mapping:
+Type conversions only: no extra state, no allocation. Works with net-io `>= 0.7, < 0.9` (D-036, D-122, D-158; tls-net 0.7.x accepts `>= 0.4`). Mapping:
 
 | tls-net | net-io |
 |---|---|
@@ -1717,7 +1717,7 @@ impl TlsClient {
 
 `transport_params` are the encoded transport parameters (RFC 9000 section 18), opaque to tls-net, sent in the `quic_transport_parameters` extension. A server calls `accept_quic` once the client's first Initial has arrived, so its parameters can carry `original_destination_connection_id`.
 
-Refused at the call, with `PolicyInvalid` (`TLS-0002`), when the policy lacks TLS 1.3 or no ALPN protocol is set (RFC 9001 sections 4.2 and 8.1); on a server, when any host group lacks either, since the group is known only once the ClientHello has arrived. A policy that also allows TLS 1.2 is accepted: QUIC negotiates TLS 1.3 only, and tls-net checks the version again at completion (D-154). `accept_quic` takes a handshake capacity slot as `accept` does (`HandshakeCapacity`, `TLS-0030`), and releases it when the handshake ends or the session is dropped.
+Refused at the call, with `PolicyInvalid` (`TLS-0002`), when the policy lacks TLS 1.3 or `TLS_AES_128_GCM_SHA256` (which Initial packets use whatever suite is negotiated, D-161), or no ALPN protocol is set (RFC 9001 sections 4.2, 5.2, and 8.1); on a server, when any host group lacks either, since the group is known only once the ClientHello has arrived. A policy that also allows TLS 1.2 is accepted: QUIC negotiates TLS 1.3 only, and tls-net checks the version again at completion (D-154). `accept_quic` takes a handshake capacity slot as `accept` does (`HandshakeCapacity`, `TLS-0030`), and releases it when the handshake ends or the session is dropped.
 
 The ClientHello goes through the same gates as over TCP: the parser and its budgets (`HelloLimits`, with no lenient path), the hello hook, the SNI table and host groups, the group's rustls configuration, `HandshakeLimits`, the checks at completion (D-125, D-127), and the observer. A hello without ALPN is refused with `NoApplicationProtocol` and alert 120. Tickets, the session cache, and the key log work as for TCP; `TlsServer::host_scope(session.server_name())` gives the `Host` check (D-143). JA4 starts with `q` for a hello that came over QUIC.
 
@@ -1737,10 +1737,11 @@ let client = TlsClient::builder()
     .build()?;
 let mut c = client.connect_quic("localhost", b"client params".to_vec())?;
 let mut s = server.accept_quic(b"server params".to_vec())?;
-// Each write_handshake output goes to the peer at the level it was written at.
+// Each write_handshake output goes to the peer in packets of the space it
+// was written in; the ClientHello is in Initial.
 let mut flight = Vec::new();
 c.write_handshake(&mut flight);
-s.read_handshake(&flight)?;
+s.read_handshake_in(tls_net::quic::Space::Initial, &flight)?;
 assert!(s.is_handshaking());
 # }
 # Ok::<(), tls_net::TlsError>(())
@@ -1753,6 +1754,8 @@ Cost: the same as a TCP accept up to the hello (one atomic for the slot, one par
 ```rust,ignore
 pub struct QuicSession { /* Send, not Sync */ }
 impl QuicSession {
+    pub fn read_handshake_in(&mut self, space: Space, data: &[u8]) -> Result<(), TlsError>;  // 0.11.1
+    #[deprecated(since = "0.11.1")]
     pub fn read_handshake(&mut self, data: &[u8]) -> Result<(), TlsError>;
     pub fn write_handshake(&mut self, out: &mut Vec<u8>) -> Option<KeyChange>;
     pub fn peer_transport_parameters(&self) -> Option<&[u8]>;
@@ -1769,7 +1772,12 @@ impl QuicSession {
 }
 ```
 
-`read_handshake` takes CRYPTO data in order, one encryption level per call: rustls refuses a key change in the middle of buffered data. `write_handshake` appends what to send at the current write level; when it returns a `KeyChange`, the bytes appended so far go at the old level and the next call's at the new one. A failed session stays failed: `read_handshake` returns `SessionFailed`, `write_handshake` writes nothing and hands out no keys.
+```rust,ignore
+pub enum Space { Initial, Handshake, ApplicationData }   // 0.11.1
+impl KeyChange { pub fn space(&self) -> Space; }        // 0.11.1: Handshake or ApplicationData
+```
+
+`read_handshake_in` takes CRYPTO data in order, with the packet number space of the packets it arrived in. A handshake message must not span spaces: data for a new space while a message from the previous one is incomplete fails the session with `unexpected_message` (10), and a server takes the ClientHello only in `Initial` (D-159). `read_handshake`, the 0.11.0 entry point, has no space to check and is deprecated. `write_handshake` appends what to send in the current space; when it returns a `KeyChange`, the bytes appended so far go in the old space and the next call's in `KeyChange::space()`. A failed session stays failed: reading returns `SessionFailed`, `write_handshake` writes nothing and hands out no keys.
 
 Closing on failure: send `CRYPTO_ERROR` with `0x100 + alert()` when `alert()` is `Some`. tls-net's own refusals carry `unrecognized_name` (112) and `no_application_protocol` (120); its checks at completion carry `certificate_required` (116), `certificate_expired` (45), `bad_certificate` (42), `protocol_version` (70), or `internal_error` (80); rustls's failures carry rustls's alert. A hello tls-net cannot read, the hello hook, and the budgets have no alert, as over TCP (D-014): close without a TLS reason. `Action` stays about retrying; the alert is the close reason (D-157).
 
@@ -1946,7 +1954,7 @@ No variant holds key bytes. `Debug` and `Display` of every variant are scanned i
 | Feature | Default | Effect |
 |---|---|---|
 | `aws-lc` | on | aws-lc-rs provider with X25519MLKEM768 |
-| `ring` | off | ring provider (no post-quantum groups); with `aws-lc` also on, aws-lc-rs is used |
+| `ring` | off | ring provider (no post-quantum groups, which is why rustls 0.23.48 deprecates its provider, D-160); with `aws-lc` also on, aws-lc-rs is used |
 | `fips` | off | FIPS 140-3 mode over aws-lc-rs (`0.5.0`; needs CMake and Go to build) |
 | `prebuilt-nasm` | off | Windows x86-64 without NASM: prebuilt NASM objects for aws-lc-sys |
 | `webpki-roots` | on | `TrustAnchors::mozilla()` |
