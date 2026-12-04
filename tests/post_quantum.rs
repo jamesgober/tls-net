@@ -15,6 +15,15 @@ use tls_net::{Event, Group, KeySource, Policy, TlsClient, TlsError, TlsServer};
 
 const X25519MLKEM768: u16 = 0x11ec;
 
+/// tls-net's first classic group: X25519, or P-256 in a FIPS build, where
+/// X25519 is not approved and every preset leaves it out (D-095).
+#[cfg(feature = "aws-lc")]
+const CLASSIC: Group = if cfg!(feature = "fips") {
+    Group::Secp256r1
+} else {
+    Group::X25519
+};
+
 fn server(policy: Policy) -> TlsServer {
     TlsServer::builder()
         .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
@@ -207,7 +216,7 @@ mod aws_lc {
             let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
             to_c.extend_from_slice(&out[..w]);
         }
-        assert_eq!(s.info().unwrap().group, Some(Group::X25519));
+        assert_eq!(s.info().unwrap().group, Some(CLASSIC));
         let (groups, shares) = seen.0.lock().unwrap().clone();
         assert!(
             !groups.is_empty() && !groups.contains(&X25519MLKEM768),
@@ -218,7 +227,7 @@ mod aws_lc {
         let mut ours = classic.connect("localhost").unwrap();
         let mut theirs = stock_server();
         run(&mut ours, &mut theirs).unwrap();
-        assert_eq!(ours.info().unwrap().group, Some(Group::X25519));
+        assert_eq!(ours.info().unwrap().group, Some(CLASSIC));
     }
 
     #[test]
@@ -233,6 +242,35 @@ mod aws_lc {
         assert_eq!(info.group, Some(Group::Secp384r1));
         assert_eq!(info.kind, tls_net::HandshakeKind::FullWithHelloRetry);
         assert_eq!(srv.stats().post_quantum_handshakes, 0);
+    }
+
+    /// In a FIPS build both hybrids are approved: rustls follows SP 800-56C
+    /// rev 2, where the first part of the shared secret decides, so
+    /// X25519MLKEM768 (ML-KEM first) and secp256r1MLKEM768 (P-256 first)
+    /// both count. The FIPS preset leads with secp256r1MLKEM768; the other
+    /// presets keep X25519MLKEM768 and drop plain X25519.
+    #[cfg(feature = "fips")]
+    #[test]
+    fn test_fips_build_negotiates_an_approved_hybrid() {
+        let fips = Policy::fips();
+        let srv = server(fips.clone());
+        let mut s = srv.accept().unwrap();
+        let mut c = client(fips).connect("localhost").unwrap();
+        let (mut to_s, mut to_c, mut out) = (Vec::new(), Vec::new(), vec![0u8; 64 * 1024]);
+        for _ in 0..8 {
+            let (w, _) = c.step_once(&mut to_c, &mut out).unwrap();
+            to_s.extend_from_slice(&out[..w]);
+            let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
+            to_c.extend_from_slice(&out[..w]);
+        }
+        assert_eq!(s.info().unwrap().group, Some(Group::Secp256r1MlKem768));
+        assert!(srv.is_fips());
+        let compatible = server(Policy::compatible());
+        assert!(compatible.is_fips());
+        let mut ours = compatible.accept().unwrap();
+        let mut theirs = stock_client(false);
+        run(&mut ours, &mut theirs).unwrap();
+        assert_eq!(ours.info().unwrap().group, Some(Group::X25519MlKem768));
     }
 
     /// The groups and key shares of the last ClientHello.
