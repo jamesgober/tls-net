@@ -121,7 +121,7 @@ Exit: quic-net can run a QUIC version 1 handshake through tls-net without a rust
 ## v0.11.1 - net-io 0.8 (DONE, 2026-12-04)
 - [x] net-io `>= 0.7, < 0.9` (D-158); the gate on net-io 0.7.1 and 0.8.7.
 - [x] rustls 0.23.48: `QuicSession::read_handshake_in` with the packet number space (D-159); the ring provider's deprecation (D-160); QUIC refused without `TLS_AES_128_GCM_SHA256` (D-161).
-- [ ] `perf/` still builds against net-io 0.7: it moves to 0.8 with the CPU-per-handshake measurement on net-io 0.8 (the open 1.0 item), where its reactor calls are checked.
+- [x] `perf/` accepts the same net-io range, so the harness and tls-net share one net-io; it builds on net-io 0.8.7 unchanged.
 - [ ] Post-quantum and ring: rustls deprecated its ring provider because ring has no ML-KEM. If rustls 0.24 drops it, the `ring` feature goes in the same tls-net release, with a migration note; if ring gains ML-KEM, the deprecation and the allow go.
 
 ## v1.0.0 - Stable (James's explicit go)
