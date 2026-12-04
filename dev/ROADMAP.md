@@ -133,6 +133,10 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [ ] Waits on a quiet machine: the performance re-tune against the 0.6 baselines, CPU per handshake on net-io 0.8 (D-106), and the 24-hour soak. The shared build machine runs other work, which makes those numbers unreliable.
 - [ ] Waits on another failure to learn from: the back-channel failure seen once in CI on PR 9; the test prints what it needs when it happens again (D-139).
 
+## v0.13.0 - Post-quantum switch (DONE, 2026-12-04)
+- [x] `Policy::allow_post_quantum` (D-162); the hybrid stays the default with classic fallback.
+- [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
+
 ## Measurement on CI
 The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
 - [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.

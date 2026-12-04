@@ -13,6 +13,29 @@
 
 ---
 
+## [0.13.0] - 2026-12-04
+
+A switch for post-quantum key exchange, and tests against stock rustls.
+
+### Added
+
+- `Policy::allow_post_quantum(on)`: on by default. Off drops the hybrid
+  X25519MLKEM768 group, for a peer that mishandles the larger ClientHello.
+  Requiring post-quantum with it off is refused when the policy is built.
+- `PolicySummary::post_quantum_allowed`.
+- `tests/post_quantum.rs`: tls-net against a stock rustls client and server
+  both ways, the classic fallback, the switch on either side, and a ring
+  build.
+
+### Notes
+
+- Nothing changes by default: with aws-lc, X25519MLKEM768 is offered first
+  and a peer without it falls back to a classic group, as since 0.2.
+- Turning it off on a server costs a HelloRetryRequest with clients that
+  lead with only a hybrid key share, as stock rustls does.
+
+---
+
 ## [0.12.0] - 2026-12-04
 
 Pre-1.0 checks. No API change.

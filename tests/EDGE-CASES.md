@@ -2,7 +2,7 @@
 
 The edge-case list of `dev/PLAN.md` section 10, written out next to the tests and checked off against them. Each group names the tests that cover it. Unit tests live in `src/`, integration tests in `tests/`; property tests are in `tests/properties.rs` and the fuzz targets in `fuzz/fuzz_targets/`. A group with no test says why.
 
-Checked for 0.12.0: 80 groups (the plan counted 59 before QUIC and the groups added since), every one covered or with its reason.
+Checked for 0.13.0: 81 groups (the plan counted 59 before QUIC and the groups added since), every one covered or with its reason.
 
 ## Parser (ClientHello)
 
@@ -102,6 +102,7 @@ Checked for 0.12.0: 80 groups (the plan counted 59 before QUIC and the groups ad
 | L-6 | Downgrade attempts | `attacks::test_t1_downgrade_to_tls12_refused_by_the_client`, `test_t4_groups_rewritten_in_transit_fail_the_handshake` |
 | L-7 | STARTTLS: leftovers refused, against a scripted server and a real MTA | `attacks::test_t5_*`, `consumers::test_starttls_*` |
 | L-8 | No provider, no anchors | `lib::test_no_provider_every_constructor_refuses` |
+| L-9 | Post-quantum against stock rustls both ways; classic fallback; turned off on either side; required and off together; a ring build | `post_quantum::test_*` (0.13) |
 
 ## Concurrency
 
