@@ -25,6 +25,59 @@
 //! the send that carries its tickets.
 
 use std::io::{Read, Write};
+
+/// Live heap bytes, counted by a wrapper around the system allocator (feature
+/// `heap`). The soak logs them beside RSS: a leak moves the live heap, the
+/// allocator holding freed memory moves only RSS (D-114).
+#[cfg(feature = "heap")]
+mod heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+
+    pub static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+    pub struct Counting;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: forwarding the caller's layout to the system allocator.
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                LIVE.fetch_add(layout.size() as isize, Relaxed);
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            LIVE.fetch_sub(layout.size() as isize, Relaxed);
+            // SAFETY: `ptr` came from `alloc` with this layout.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as `GlobalAlloc::realloc` requires of its caller.
+            let p = unsafe { System.realloc(ptr, layout, new_size) };
+            if !p.is_null() {
+                LIVE.fetch_add(new_size as isize - layout.size() as isize, Relaxed);
+            }
+            p
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+
+    pub fn live_kib() -> isize {
+        LIVE.load(Relaxed) / 1024
+    }
+}
+
+#[cfg(not(feature = "heap"))]
+mod heap {
+    pub fn live_kib() -> isize {
+        -1
+    }
+}
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -368,8 +421,9 @@ fn soak_threads(tls: &tls_net::TlsServer) {
                 .unwrap_or_default();
             let st = tls.stats();
             eprintln!(
-                "rss_kib {rss} full {} resumed {} failed {} tickets {} rejected {} version {}",
-                st.handshakes_full, st.handshakes_resumed, st.handshakes_failed, st.tickets_issued, st.tickets_rejected, st.config_version
+                "rss_kib {rss} full {} resumed {} failed {} tickets {} rejected {} version {} heap_kib {}",
+                st.handshakes_full, st.handshakes_resumed, st.handshakes_failed, st.tickets_issued, st.tickets_rejected, st.config_version,
+                heap::live_kib()
             );
         });
     }

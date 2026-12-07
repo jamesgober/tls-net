@@ -10,6 +10,11 @@ description = "End-to-end loopback comparison of tls-net on net-io with other TL
 [workspace]
 members = ["."]
 
+[features]
+# Counts live heap bytes and logs them in the soak (perf/soak.sh). Off for the
+# A/B runs, which time the stacks.
+heap = []
+
 [dependencies]
 tls-net = { path = "..", features = ["net-io", "rustls-escape-hatch"] }
 net-io = { version = ">=0.7, <0.9", features = ["tls", "reactor"] }
