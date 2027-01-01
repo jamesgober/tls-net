@@ -268,6 +268,29 @@ fn test_resumed_session_gets_its_own_value() {
     assert_ne!(values[0], values[1]);
 }
 
+/// A tls-net client resumes with channel binding on: its per-connection
+/// copy keeps the client's verifier and session store, so rustls accepts
+/// the stored session, and the resumed value is new.
+#[test]
+fn test_tls_net_client_resumes_with_its_own_value() {
+    let srv = server(true);
+    let cl = TlsClient::builder()
+        .trust(TrustAnchors::from_pem(&data("ca.pem")).unwrap())
+        .channel_binding(true)
+        .build()
+        .unwrap();
+    let mut values = Vec::new();
+    for kind in [HandshakeKind::Full, HandshakeKind::Resumed] {
+        let (mut s, mut c) = (srv.accept().unwrap(), cl.connect("localhost").unwrap());
+        pair(&mut s, &mut c);
+        assert_eq!(c.info().unwrap().kind, kind);
+        let v = c.channel_binding().unwrap();
+        assert_eq!(v, s.channel_binding().unwrap());
+        values.push(v);
+    }
+    assert_ne!(values[0], values[1]);
+}
+
 /// A client that asks for early data on resumption: the server takes none,
 /// and the value is the one the client exports (RFC 9266 uses the exporter
 /// master secret, never the early one).
