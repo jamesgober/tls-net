@@ -11,6 +11,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- rustls 0.23.49 is the minimum. It changes how key exchange groups are
+  chosen: a server now takes the most secure group both sides allow
+  (post-quantum hybrids, then P-384, then X25519 and P-256) rather than
+  following the configured order, and a client sends a key share for its
+  first post-quantum and first classic group. A client without post-quantum
+  that lists P-384 but sends an X25519 share now gets one HelloRetryRequest.
+  The `Policy::groups` docs describe the new behaviour, and the tests follow it.
+
 ---
 
 ## [0.13.0] - 2026-12-04
