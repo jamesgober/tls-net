@@ -236,8 +236,8 @@ fn exporter_steps_allocations() -> usize {
 /// provider's share is counted here rather than written down, because it is
 /// not tls-net's to fix. Measured with aws-lc-rs 1.20.0, FIPS build
 /// included: 5 per side (two boxed expanders, their two keys, and the
-/// 82-byte label). Read from source, not measured: 3 with 1.19.0, which kept
-/// the keys on the stack, and 2 with ring 0.17.14.
+/// 82-byte label). Measured with ring 0.17.14: 2. Read from source, not
+/// measured: 3 with aws-lc-rs 1.19.0, which kept the keys on the stack.
 #[test]
 fn test_channel_binding_allocations_per_handshake() {
     const HANDSHAKES: usize = 64;

@@ -149,7 +149,8 @@ Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by d
 - [x] How to use the value, with a right example and two wrong ones (`docs/API.md`).
 - [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI; against Go both ways (`tests/go.rs`).
 - [x] A daily advisory check on a fresh lock file (`audit.yml`).
-- [ ] Time per handshake with channel binding on and off, benchmarked on a quiet machine.
+- [x] Time per handshake with channel binding on and off, measured on a quiet machine: about 7 µs for both ends together when on (D-163).
+- [ ] Where those 7 µs go: a profile, later. Not needed for this release: only connections with the switch on pay it.
 - [ ] A way to read the value under net-io: `TlsInfo` needs a field for it, in a net-io release.
 - [ ] With rustls 0.24 stable: rustls's exporter behind the same calls, the capture removed, and `export_keying_material` added (D-124).
 
