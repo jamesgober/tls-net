@@ -1556,11 +1556,15 @@ impl ServerBuilder {
                     bind,
                 }) as Arc<dyn rustls::server::ProducesTickets>
             });
+            // One key log for the group and its copies; rustls would give
+            // each configuration its own.
             #[cfg(feature = "dangerous-keylog")]
-            let key_log = self
-                .key_log
-                .as_ref()
-                .map(|sink| Arc::new(KeyLogAdapter(Arc::clone(sink))) as Arc<dyn rustls::KeyLog>);
+            let key_log: Arc<dyn rustls::KeyLog> = match &self.key_log {
+                Some(sink) => Arc::new(KeyLogAdapter(Arc::clone(sink))),
+                None => Arc::new(rustls::NoKeyLog),
+            };
+            #[cfg(not(feature = "dangerous-keylog"))]
+            let key_log: Arc<dyn rustls::KeyLog> = Arc::new(rustls::NoKeyLog);
             let versions = policy.rustls_versions();
             // The host group's configuration from a provider: the full one,
             // and the copies with one key exchange group, which share every
@@ -1598,10 +1602,7 @@ impl ServerBuilder {
                 } else {
                     per_handshake
                 };
-                #[cfg(feature = "dangerous-keylog")]
-                if let Some(k) = &key_log {
-                    config.key_log = Arc::clone(k);
-                }
+                config.key_log = Arc::clone(&key_log);
                 if policy.requires_fips() && !config.fips() {
                     return Err(TlsError::FipsUnavailable);
                 }

@@ -335,6 +335,10 @@ mod tests {
         }
 
         fn connect(&self) -> rustls::ClientConnection {
+            connect(Arc::new(self.config()))
+        }
+
+        fn config(&self) -> rustls::ClientConfig {
             let mut provider = crate::provider::parts().unwrap().base;
             provider.kx_groups = self.groups.iter().map(|&n| kx(n)).collect();
             let mut roots = rustls::RootCertStore::empty();
@@ -363,9 +367,13 @@ mod tests {
             if let Some(store) = &self.resumption {
                 config.resumption = rustls::client::Resumption::store(Arc::clone(store));
             }
-            let name = ServerName::try_from("localhost").unwrap();
-            rustls::ClientConnection::new(Arc::new(config), name).unwrap()
+            config
         }
+    }
+
+    fn connect(config: Arc<rustls::ClientConfig>) -> rustls::ClientConnection {
+        let name = ServerName::try_from("localhost").unwrap();
+        rustls::ClientConnection::new(config, name).unwrap()
     }
 
     /// What the server saw at the end of a handshake.
@@ -616,22 +624,23 @@ mod tests {
     }
 
     /// Resumption across two groups: the first connection on one copy, the
-    /// second on another, through the shared ticketer.
+    /// second on another, through the shared ticketer. One client
+    /// configuration with a different key share each time, since rustls
+    /// offers a stored session only to the configuration's own verifier.
     #[test]
     fn test_resumption_across_two_groups() {
         let srv = server(Policy::compatible());
-        let store: Arc<dyn rustls::client::ClientSessionStore> =
-            Arc::new(rustls::client::ClientSessionMemoryCache::new(8));
-        let mut first = Stock::new(&[CLASSIC, N::secp384r1], &FIRST);
-        first.resumption = Some(Arc::clone(&store));
-        let mut second = Stock::new(&[N::secp384r1, CLASSIC], &FIRST);
-        second.resumption = Some(store);
-        let a = run(&srv, first.connect()).unwrap();
+        let mut stock = Stock::new(&[CLASSIC, N::secp384r1], &FIRST);
+        stock.resumption = Some(Arc::new(rustls::client::ClientSessionMemoryCache::new(8)));
+        let first = stock.config();
+        let mut second = first.clone();
+        second.kx_selector = &SECOND;
+        let a = run(&srv, connect(Arc::new(first))).unwrap();
         assert_eq!(
             (a.group, a.kind),
             (Some(group(CLASSIC)), HandshakeKind::Full)
         );
-        let b = run(&srv, second.connect()).unwrap();
+        let b = run(&srv, connect(Arc::new(second))).unwrap();
         assert_eq!(
             (b.group, b.kind),
             (Some(Group::Secp384r1), HandshakeKind::Resumed)
