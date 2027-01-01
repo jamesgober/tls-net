@@ -148,7 +148,7 @@ Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by d
 - [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`).
 - [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI.
 - [x] A daily advisory check on a fresh lock file (`audit.yml`).
-- [ ] Time per handshake with channel binding on, benchmarked on a quiet machine (estimated at 1 to 2 µs).
+- [ ] Time per handshake with channel binding on and off, benchmarked on a quiet machine.
 - [ ] With rustls 0.24 stable: rustls's exporter behind the same calls, the capture removed, and `export_keying_material` added (D-124).
 
 ## Measurement on CI

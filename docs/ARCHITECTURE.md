@@ -36,6 +36,7 @@ How tls-net is built: what each part does, how a connection moves through it, an
 - [Resumption](#resumption)
 - [Budgets and the capacity gate](#budgets-and-the-capacity-gate)
 - [The client](#the-client)
+- [Channel binding](#channel-binding)
 - [The net-io seam](#the-net-io-seam)
 - [Errors and observation](#errors-and-observation)
 - [Testing](#testing)

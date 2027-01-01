@@ -11,8 +11,25 @@
 
 ## [Unreleased]
 
+---
+
+## [0.14.0] - 2027-01-01
+
+Channel binding.
+
 ### Added
 
+- **RFC 9266 `tls-exporter` channel binding** on TCP and QUIC sessions:
+  `channel_binding(true)` on `ServerBuilder` and `ClientBuilder`, and
+  `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, and
+  `QuicSession`. It gives 32 bytes that are the same on both ends of one
+  connection and different on every other, so an authentication exchange
+  inside the connection can bind to it. Off by default, TLS 1.3 only;
+  otherwise `ChannelBindingUnavailable` (`TLS-0049`). Over TCP, where
+  rustls 0.23 has no exporter, each connection gets a shallow copy of its
+  configuration that receives the exporter master secret alone; the secret
+  is wiped when the handshake completes or fails, or the session is dropped
+  (D-163).
 - A daily CI job (`audit.yml`, also started by hand) runs `cargo audit` and
   `cargo deny check advisories` on a freshly generated lock file.
 
@@ -621,7 +638,8 @@ The scaffold and the plan. No functional code yet.
 - `dev/PLAN.md` (purpose, scope, architecture, threats, ecosystem, open
   decisions, decision log), `dev/DIRECTIVES.md`, and `dev/ROADMAP.md`.
 
-[Unreleased]: https://github.com/jamesgober/tls-net/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/jamesgober/tls-net/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/jamesgober/tls-net/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/jamesgober/tls-net/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/jamesgober/tls-net/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/jamesgober/tls-net/compare/v0.11.1...v0.12.0

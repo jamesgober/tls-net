@@ -11,11 +11,14 @@ mod common;
 use std::sync::Arc;
 
 use common::data;
+use rustls::NamedGroup as N;
+use rustls::client::{KeyShareSelection, KeyShareSelector};
+use rustls::crypto::SupportedKxGroup;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tls_net::{
-    CipherSuite, Event, Group, HandshakeKind, KeySource, Policy, TlsClient, TlsError, TlsServer,
-    TrustAnchors, Version,
+    CipherSuite, ClientAuth, Event, Group, HandshakeKind, KeySource, Policy, TlsClient, TlsError,
+    TlsServer, TrustAnchors, Version,
 };
 
 const LABEL: &[u8] = b"EXPORTER-Channel-Binding";
@@ -80,6 +83,65 @@ fn stock_client_config(early_data: bool) -> Arc<rustls::ClientConfig> {
         .with_no_client_auth();
     config.enable_early_data = early_data;
     Arc::new(config)
+}
+
+/// The build's first classic group: P-256 in a FIPS build (D-095).
+const CLASSIC: N = if cfg!(feature = "fips") {
+    N::secp256r1
+} else {
+    N::X25519
+};
+
+/// Shares the group at this position only.
+#[derive(Debug)]
+struct ShareAt(usize);
+
+impl KeyShareSelector for ShareAt {
+    fn select_key_shares(
+        &self,
+        _: Option<usize>,
+        _: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        KeyShareSelection::new().with(self.0)
+    }
+}
+
+static FIRST: ShareAt = ShareAt(0);
+static SECOND: ShareAt = ShareAt(1);
+
+/// A stock client without post-quantum that lists `groups` and shares one:
+/// the server answers it from a copy of its configuration with that group
+/// alone (D-165).
+fn classic_client_config(
+    groups: &[N],
+    shares: &'static ShareAt,
+    client_cert: bool,
+) -> rustls::ClientConfig {
+    let mut provider = stock_provider();
+    let all = provider.kx_groups.clone();
+    provider.kx_groups = groups
+        .iter()
+        .map(|&n| *all.iter().find(|g| g.name() == n).unwrap())
+        .collect();
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(&data("ca.pem")) {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots);
+    let mut config = if client_cert {
+        let chain = CertificateDer::pem_slice_iter(&data("client.pem"))
+            .map(Result::unwrap)
+            .collect();
+        let key = PrivateKeyDer::from_pem_slice(&data("client.key")).unwrap();
+        builder.with_client_auth_cert(chain, key).unwrap()
+    } else {
+        builder.with_no_client_auth()
+    };
+    config.kx_selector = shares;
+    config
 }
 
 fn stock_client(config: &Arc<rustls::ClientConfig>) -> rustls::Connection {
@@ -266,6 +328,80 @@ fn test_resumed_session_gets_its_own_value() {
         values.push(v);
     }
     assert_ne!(values[0], values[1]);
+}
+
+/// With the server's own group choice (D-165): the connection's copy is made
+/// from the one-group configuration the hello chose, and the value is still
+/// the client's. The second connection resumes the first one's session on
+/// another group and gets a value of its own.
+#[test]
+fn test_value_with_the_group_choice_and_across_two_groups() {
+    let srv = server(true);
+    let first = classic_client_config(&[CLASSIC, N::secp384r1], &FIRST, false);
+    // A clone: rustls resumes only under the same verifier.
+    let mut second = first.clone();
+    second.kx_selector = &SECOND;
+    let mut values = Vec::new();
+    for (config, group, kind) in [
+        (first, CLASSIC, HandshakeKind::Full),
+        (second, N::secp384r1, HandshakeKind::Resumed),
+    ] {
+        let mut s = srv.accept().unwrap();
+        let mut c = stock_client(&Arc::new(config));
+        run(&mut s, &mut c).unwrap();
+        let info = s.info().unwrap();
+        assert_eq!(info.group, Group::from_wire(u16::from(group)));
+        assert_eq!(info.kind, kind);
+        let v = s.channel_binding().unwrap();
+        assert_eq!(v, exported(&c));
+        values.push(v);
+    }
+    assert_ne!(values[0], values[1]);
+}
+
+/// A retry for a group of a two-group policy: one connection, one capture,
+/// the client's value.
+#[cfg(not(feature = "fips"))]
+#[test]
+fn test_retry_with_the_group_choice_gets_the_right_value() {
+    let policy = Policy::compatible()
+        .groups(&[Group::Secp256r1, Group::Secp384r1])
+        .unwrap();
+    let srv = server_with(policy, true);
+    let config = classic_client_config(&[N::X25519, N::secp256r1, N::secp384r1], &FIRST, false);
+    let mut s = srv.accept().unwrap();
+    let mut c = stock_client(&Arc::new(config));
+    run(&mut s, &mut c).unwrap();
+    let info = s.info().unwrap();
+    assert_eq!(info.kind, HandshakeKind::FullWithHelloRetry);
+    assert_eq!(info.group, Some(Group::Secp384r1));
+    assert_eq!(s.channel_binding().unwrap(), exported(&c));
+}
+
+/// The connection's own copy still demands the client certificate: with one
+/// the client is verified and the value is right; without one the handshake
+/// fails and there is no value.
+#[test]
+fn test_client_certificate_still_demanded() {
+    let ca = TrustAnchors::from_pem(&data("ca.pem")).unwrap();
+    let srv = TlsServer::builder()
+        .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
+        .unwrap()
+        .client_auth(ClientAuth::required(ca))
+        .channel_binding(true)
+        .build()
+        .unwrap();
+    let groups = [CLASSIC, N::secp384r1];
+    let mut s = srv.accept().unwrap();
+    let mut c = stock_client(&Arc::new(classic_client_config(&groups, &FIRST, true)));
+    run(&mut s, &mut c).unwrap();
+    assert!(s.info().unwrap().peer_verified);
+    assert_eq!(s.channel_binding().unwrap(), exported(&c));
+
+    let mut s = srv.accept().unwrap();
+    let mut c = stock_client(&Arc::new(classic_client_config(&groups, &FIRST, false)));
+    assert!(run(&mut s, &mut c).is_err());
+    assert_eq!(s.channel_binding(), Err(TlsError::SessionFailed));
 }
 
 /// A tls-net client resumes with channel binding on: its per-connection

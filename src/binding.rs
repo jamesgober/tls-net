@@ -833,6 +833,45 @@ mod tests {
         assert_eq!(p.ours_value(), Err(TlsError::SessionFailed));
     }
 
+    /// A client gets the exporter secret only in the step that completes the
+    /// handshake, so dropped before that it holds nothing, and its capture
+    /// takes nothing afterwards.
+    #[test]
+    fn test_client_dropped_mid_handshake_holds_nothing() {
+        use rustls::KeyLog as _;
+        let mut p = Pair::client(&tls_client(HandshakeLimits::client()));
+        p.turn().unwrap();
+        let capture = p.capture();
+        assert!(!capture.holds_secret() && !capture.holds_value());
+        drop(p);
+        capture.log(EXPORTER_SECRET, &[0; 32], &[9; 48]);
+        assert!(!capture.holds_secret() && !capture.holds_value());
+        assert_eq!(capture.bytes(), [0; MAX_SECRET]);
+    }
+
+    /// One exporter secret per connection: a second one, or one longer than
+    /// any TLS 1.3 hash, leaves the capture wiped for good.
+    #[test]
+    fn test_second_or_oversized_secret_wipes_the_capture() {
+        use rustls::KeyLog as _;
+        let log = |c: &Capture, label: &str, secret: &[u8]| c.log(label, &[0; 32], secret);
+        let c = Capture::new(Arc::new(rustls::NoKeyLog));
+        log(&c, "CLIENT_TRAFFIC_SECRET_0", &[8; 48]);
+        assert!(!c.holds_secret());
+        assert_eq!(c.bytes(), [0; MAX_SECRET]);
+        log(&c, EXPORTER_SECRET, &[1; 48]);
+        assert!(c.holds_secret());
+        for again in [[1; 48], [2; 48]] {
+            log(&c, EXPORTER_SECRET, &again);
+            assert!(!c.holds_secret() && !c.holds_value());
+            assert_eq!(c.bytes(), [0; MAX_SECRET]);
+        }
+        let c = Capture::new(Arc::new(rustls::NoKeyLog));
+        log(&c, EXPORTER_SECRET, &[1; MAX_SECRET + 1]);
+        assert!(!c.holds_secret());
+        assert_eq!(c.bytes(), [0; MAX_SECRET]);
+    }
+
     #[test]
     fn test_after_completion_only_the_value_is_kept() {
         let mut p = Pair::server(&tls_server(true), Arc::default(), false);
