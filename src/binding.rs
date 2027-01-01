@@ -37,21 +37,48 @@ const EXPORTER_SECRET: &str = "EXPORTER_SECRET";
 const MAX_SECRET: usize = 64;
 
 /// What a capture holds.
-enum Slot {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
     /// Nothing yet.
     Empty,
     /// The exporter master secret, until the handshake completes.
-    Secret {
-        bytes: Zeroizing<[u8; MAX_SECRET]>,
-        len: usize,
-    },
+    Secret,
     /// The channel binding value.
-    Value(Zeroizing<[u8; 32]>),
+    Value,
     /// The handshake negotiated TLS 1.2, which has no `tls-exporter` here.
     NotTls13,
     /// Wiped: the session failed or ended, a second secret arrived, or the
     /// value could not be derived.
     Wiped,
+}
+
+/// The state and its bytes. The secret is written into `bytes` and wiped
+/// there: an enum that carried it would copy it on every change of state and
+/// leave the old bytes behind, since writing a smaller variant does not clear
+/// the rest.
+struct Slot {
+    state: State,
+    /// The secret (`len` bytes), or the value (the first 32); the rest zero.
+    bytes: Zeroizing<[u8; MAX_SECRET]>,
+    len: usize,
+}
+
+impl Slot {
+    fn empty() -> Self {
+        Slot {
+            state: State::Empty,
+            bytes: Zeroizing::new([0; MAX_SECRET]),
+            len: 0,
+        }
+    }
+
+    /// Wipes the bytes where they are (the old buffer is zeroed by its drop,
+    /// in place), and moves to `state`.
+    fn clear(&mut self, state: State) {
+        self.bytes = Zeroizing::new([0; MAX_SECRET]);
+        self.len = 0;
+        self.state = state;
+    }
 }
 
 /// One connection's key log. It never logs anything itself: it keeps the one
@@ -76,7 +103,7 @@ impl Capture {
     fn new(inner: Arc<dyn rustls::KeyLog>) -> Self {
         Capture {
             inner,
-            slot: Mutex::new(Slot::Empty),
+            slot: Mutex::new(Slot::empty()),
             #[cfg(test)]
             seen: Mutex::new(Vec::new()),
         }
@@ -89,13 +116,19 @@ impl Capture {
     /// Whether the capture holds the secret now (tests).
     #[cfg(test)]
     pub(crate) fn holds_secret(&self) -> bool {
-        matches!(*self.slot(), Slot::Secret { .. })
+        self.slot().state == State::Secret
     }
 
     /// Whether the capture holds the value now (tests).
     #[cfg(test)]
     pub(crate) fn holds_value(&self) -> bool {
-        matches!(*self.slot(), Slot::Value(_))
+        self.slot().state == State::Value
+    }
+
+    /// The whole buffer as it is in memory now (tests).
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> [u8; MAX_SECRET] {
+        *self.slot().bytes
     }
 
     /// The labels rustls handed to `log` (tests).
@@ -136,17 +169,13 @@ impl rustls::KeyLog for Capture {
         let mut slot = self.slot();
         // One exporter secret per connection. A second one is not something
         // rustls sends; if it ever did, neither is trusted.
-        *slot = match &*slot {
-            Slot::Empty if secret.len() <= MAX_SECRET => {
-                let mut bytes = Zeroizing::new([0u8; MAX_SECRET]);
-                bytes[..secret.len()].copy_from_slice(secret);
-                Slot::Secret {
-                    bytes,
-                    len: secret.len(),
-                }
-            }
-            _ => Slot::Wiped,
-        };
+        if slot.state == State::Empty && secret.len() <= MAX_SECRET {
+            slot.bytes[..secret.len()].copy_from_slice(secret);
+            slot.len = secret.len();
+            slot.state = State::Secret;
+        } else {
+            slot.clear(State::Wiped);
+        }
     }
 }
 
@@ -203,34 +232,44 @@ impl Binding {
     /// wiped. TLS 1.2 keeps nothing.
     pub(crate) fn finish(&self, common: &CommonState) {
         let mut slot = self.0.slot();
-        let taken = std::mem::replace(&mut *slot, Slot::Wiped);
-        *slot = match (common.protocol_version(), taken) {
-            (Some(ProtocolVersion::TLSv1_3), Slot::Secret { bytes, len }) => {
-                match tls13_suite(common).and_then(|s| derive(s, &bytes[..len])) {
-                    Some(value) => Slot::Value(value),
-                    None => Slot::Wiped,
-                }
-            }
-            (Some(ProtocolVersion::TLSv1_3), _) => Slot::Wiped,
-            _ => Slot::NotTls13,
+        let tls13 = common.protocol_version() == Some(ProtocolVersion::TLSv1_3);
+        let value = if tls13 && slot.state == State::Secret {
+            tls13_suite(common).and_then(|s| derive(s, &slot.bytes[..slot.len]))
+        } else {
+            None
         };
-        // `taken`, if it held the secret, was moved and dropped above: the
-        // Zeroizing buffer is wiped on drop.
+        #[cfg(test)]
+        let planted = fault::on(Fault::SecretLeftBehind);
+        #[cfg(not(test))]
+        let planted = false;
+        if !planted {
+            slot.clear(if tls13 { State::Wiped } else { State::NotTls13 });
+        }
+        if let Some(value) = value {
+            slot.bytes[..value.len()].copy_from_slice(&value[..]);
+            slot.len = value.len();
+            slot.state = State::Value;
+        }
     }
 
     /// Wipes whatever the capture holds.
     pub(crate) fn wipe(&self) {
-        *self.0.slot() = Slot::Wiped;
+        self.0.slot().clear(State::Wiped);
     }
 
     /// The value, once `finish` has run.
     pub(crate) fn value(&self) -> Result<[u8; 32], TlsError> {
-        match &*self.0.slot() {
-            Slot::Value(v) => Ok(**v),
-            Slot::NotTls13 => Err(TlsError::ChannelBindingUnavailable),
+        let slot = self.0.slot();
+        match slot.state {
+            State::Value => {
+                let mut value = [0u8; 32];
+                value.copy_from_slice(&slot.bytes[..32]);
+                Ok(value)
+            }
+            State::NotTls13 => Err(TlsError::ChannelBindingUnavailable),
             // After completion with TLS 1.3 the value is always there; this
             // is a fault, not a state a caller can fix.
-            Slot::Empty | Slot::Secret { .. } | Slot::Wiped => Err(TlsError::Other),
+            State::Empty | State::Secret | State::Wiped => Err(TlsError::Other),
         }
     }
 
@@ -241,12 +280,13 @@ impl Binding {
         if !fault::on(Fault::EarlyRelease) {
             return None;
         }
-        match &*self.0.slot() {
-            Slot::Secret { bytes, len } => tls13_suite(common)
-                .and_then(|s| derive(s, &bytes[..*len]))
-                .map(|v| *v),
-            _ => None,
+        let slot = self.0.slot();
+        if slot.state != State::Secret {
+            return None;
         }
+        tls13_suite(common)
+            .and_then(|s| derive(s, &slot.bytes[..slot.len]))
+            .map(|v| *v)
     }
 
     /// The capture, for the tests.
@@ -321,6 +361,8 @@ pub(crate) enum Fault {
     TrafficSecrets,
     /// The value handed out before the handshake completes.
     EarlyRelease,
+    /// The secret's bytes not wiped when the value replaces them.
+    SecretLeftBehind,
 }
 
 #[cfg(test)]
@@ -371,7 +413,7 @@ mod tests {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
-    use super::{Capture, EXPORTER_SECRET, Fault, LABEL, derive, fault};
+    use super::{Capture, EXPORTER_SECRET, Fault, LABEL, MAX_SECRET, derive, fault};
     use crate::session::{ClientSession, Event, MIN_OUTPUT_BUFFER, ServerSession};
     use crate::{HandshakeLimits, KeySource, TlsClient, TlsError, TlsServer, TrustAnchors};
 
@@ -656,6 +698,26 @@ mod tests {
         Ok(())
     }
 
+    /// Looks at the capture's memory, not its state: after completion it
+    /// holds the 32-byte value and zeros. The suite's hash is SHA-384, so a
+    /// 48-byte secret would show past the value.
+    fn check_secret_bytes_gone() -> Result<(), String> {
+        let mut p = Pair::server(&tls_server(true), Arc::default(), false);
+        p.turn().map_err(|e| e.to_string())?;
+        let capture = p.capture();
+        let before = capture.bytes();
+        assert!(before[32..48].iter().any(|b| *b != 0), "not SHA-384");
+        p.finish().map_err(|e| e.to_string())?;
+        let after = capture.bytes();
+        if after[32..].iter().any(|b| *b != 0) || after[..32] == before[..32] {
+            return Err("bytes of the secret left behind".into());
+        }
+        if p.ours_value().map_err(|e| e.to_string())?[..] != after[..32] {
+            return Err("the capture holds something other than the value".into());
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_matches_the_peer_both_ways() {
         check_matches_peer().unwrap();
@@ -697,6 +759,18 @@ mod tests {
         assert_eq!(e, "a value before the handshake completed");
     }
 
+    #[test]
+    fn test_secret_bytes_gone_after_completion() {
+        check_secret_bytes_gone().unwrap();
+    }
+
+    #[test]
+    fn test_planted_secret_left_behind_is_caught() {
+        let _planted = fault::plant(Fault::SecretLeftBehind);
+        let e = check_secret_bytes_gone().unwrap_err();
+        assert_eq!(e, "bytes of the secret left behind");
+    }
+
     /// A server that has sent its Finished holds the secret; a failure then
     /// wipes it.
     #[test]
@@ -727,6 +801,7 @@ mod tests {
         }
         assert!(failed);
         assert!(!capture.holds_secret() && !capture.holds_value());
+        assert_eq!(capture.bytes(), [0; MAX_SECRET]);
         assert_eq!(s.channel_binding(), Err(TlsError::SessionFailed));
     }
 
@@ -738,6 +813,7 @@ mod tests {
         assert!(capture.holds_secret());
         drop(p);
         assert!(!capture.holds_secret() && !capture.holds_value());
+        assert_eq!(capture.bytes(), [0; MAX_SECRET]);
     }
 
     /// A client whose checks at completion fail keeps nothing: the value was
@@ -753,6 +829,7 @@ mod tests {
         let capture = p.capture();
         assert!(p.finish().is_err());
         assert!(!capture.holds_secret() && !capture.holds_value());
+        assert_eq!(capture.bytes(), [0; MAX_SECRET]);
         assert_eq!(p.ours_value(), Err(TlsError::SessionFailed));
     }
 
