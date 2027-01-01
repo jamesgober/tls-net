@@ -1072,12 +1072,20 @@ impl ServerBuilder {
     /// RFC 9266 `tls-exporter` channel binding on every TLS 1.3 session:
     /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding).
     /// Off by default. Belongs to the server's lifetime: ignored by
-    /// `ReloadHandle::publish`.
+    /// `ReloadHandle::publish`. With it on, allow TLS 1.3 only
+    /// ([`Policy::modern`]): the default policy also takes TLS 1.2, and a
+    /// TLS 1.2 connection has no value.
     ///
-    /// Each TCP connection gets its own shallow copy of its rustls
-    /// configuration, whose key log takes the exporter secret and nothing
-    /// else; the secret is wiped when the handshake completes, fails, or the
-    /// session is dropped (D-163). QUIC sessions use rustls's exporter.
+    /// Under net-io the value cannot be read: net-io owns the session, and
+    /// its `TlsInfo` has no field for it. Leave this off there.
+    ///
+    /// Each TCP connection gets its own copy of its rustls configuration,
+    /// whose key log takes the exporter secret and nothing else. The
+    /// certificates, the session cache, and the ticket keys stay shared; the
+    /// ALPN list is copied. tls-net's copy of the secret is wiped when the
+    /// handshake completes, fails, or the session is dropped; rustls keeps
+    /// its own for the life of the connection, with this on or off (D-163).
+    /// QUIC sessions use rustls's exporter.
     pub fn channel_binding(mut self, on: bool) -> Self {
         self.channel_binding = on;
         self

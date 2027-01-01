@@ -50,7 +50,7 @@
 - **Observation**: an observer for handshake, refusal, reload, expiry, and rotation events, and lock-free server counters (`stats()`).
 - **FIPS 140-3** mode over aws-lc-rs (feature `fips`), checked with `is_fips()`.
 - **QUIC** handshakes and packet keys for a QUIC transport (feature `quic`), through the same hello checks as TCP.
-- **Channel binding** (RFC 9266 `tls-exporter`), off by default: 32 bytes that tie an authentication exchange to its TLS 1.3 connection.
+- **Channel binding** (RFC 9266 `tls-exporter`), off by default: 32 bytes that tie an authentication exchange which signs or MACs them to its TLS 1.3 connection.
 - **Errors** with stable codes (`TLS-nnnn`), categories, and messages that never carry key material.
 
 ## Installation

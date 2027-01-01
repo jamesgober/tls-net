@@ -227,8 +227,8 @@ fn exporter_steps_allocations() -> usize {
 
 /// Channel binding's heap cost per handshake (D-163), exactly: on each side
 /// tls-net's own two allocations (the configuration copy and the capture),
-/// plus what the provider allocates for the two exporter steps, and nothing
-/// else.
+/// with ALPN the copied protocol list (one, and one per protocol), plus what
+/// the provider allocates for the two exporter steps, and nothing else.
 ///
 /// rustls writes the ClientHello's extensions in a random order, so its
 /// buffer grows once more in some handshakes than in others. The least of
@@ -245,7 +245,7 @@ fn test_channel_binding_allocations_per_handshake() {
     // capture has one.
     const OWN: usize = if cfg!(target_vendor = "apple") { 3 } else { 2 };
 
-    let least = |on: bool| {
+    let least = |on: bool, alpn: &[tls_net::Alpn]| {
         let policy = tls_net::Policy::modern()
             .cipher_suites(&[tls_net::CipherSuite::Tls13Aes256GcmSha384])
             .unwrap();
@@ -253,6 +253,7 @@ fn test_channel_binding_allocations_per_handshake() {
             .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
             .unwrap()
             .policy(policy)
+            .alpn(alpn)
             .channel_binding(on)
             .session_cache(0)
             .tickets(tls_net::TicketMode::Off, 0)
@@ -260,6 +261,7 @@ fn test_channel_binding_allocations_per_handshake() {
             .unwrap();
         let client = TlsClient::builder()
             .trust(TrustAnchors::from_pem(&data("ca.pem")).unwrap())
+            .alpn(alpn)
             .channel_binding(on)
             .resumption(0)
             .build()
@@ -283,16 +285,20 @@ fn test_channel_binding_allocations_per_handshake() {
             .unwrap()
     };
     let provider = exporter_steps_allocations();
-    let (off, on) = (least(false), least(true));
-    // Past the test harness's capture, so a passing run shows the numbers.
-    let _ = writeln!(
-        std::io::stderr(),
-        "channel binding, allocations per handshake: off {off}, on {on}; \
-         per side {OWN} tls-net's and {provider} the provider's"
-    );
-    assert_eq!(
-        on,
-        off + 2 * (OWN + provider),
-        "off {off}, on {on}, provider {provider} per side"
-    );
+    let two = [tls_net::Alpn::H2, tls_net::Alpn::HTTP_1_1];
+    for (alpn, list) in [(&two[..0], 0), (&two[..], 3)] {
+        let (off, on) = (least(false, alpn), least(true, alpn));
+        let (n, own) = (alpn.len(), OWN + list);
+        // Past the test harness's capture, so a passing run shows the numbers.
+        let _ = writeln!(
+            std::io::stderr(),
+            "channel binding, allocations per handshake, {n} ALPN protocols: \
+             off {off}, on {on}; per side {own} tls-net's and {provider} the provider's"
+        );
+        assert_eq!(
+            on,
+            off + 2 * (own + provider),
+            "{n} ALPN protocols: off {off}, on {on}, provider {provider} per side"
+        );
+    }
 }

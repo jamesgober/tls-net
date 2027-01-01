@@ -24,12 +24,14 @@ Channel binding.
   `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, and
   `QuicSession`. It gives 32 bytes that are the same on both ends of one
   connection and different on every other, so an authentication exchange
-  inside the connection can bind to it. Off by default, TLS 1.3 only;
-  otherwise `ChannelBindingUnavailable` (`TLS-0049`). Over TCP, where
-  rustls 0.23 has no exporter, each connection gets a shallow copy of its
-  configuration that receives the exporter master secret alone; the secret
-  is wiped when the handshake completes or fails, or the session is dropped
-  (D-163).
+  inside the connection that signs or MACs them is bound to it. Off by
+  default, TLS 1.3 only; otherwise `ChannelBindingUnavailable`
+  (`TLS-0049`), whose `BindingUnavailable` says which: `Off` or `Tls12`.
+  `docs/API.md` says how to use the value, with an example. Over TCP, where
+  rustls 0.23 has no exporter, each connection gets a copy of its
+  configuration that receives the exporter master secret alone; tls-net's
+  copy of the secret is wiped when the handshake completes or fails, or the
+  session is dropped, and rustls keeps its own as it always does (D-163).
 - A daily CI job (`audit.yml`, also started by hand) runs `cargo audit` and
   `cargo deny check advisories` on a freshly generated lock file.
 

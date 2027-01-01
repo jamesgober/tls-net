@@ -10,15 +10,15 @@ mod common;
 
 use std::sync::Arc;
 
-use common::data;
+use common::{data, stock_provider};
 use rustls::NamedGroup as N;
 use rustls::client::{KeyShareSelection, KeyShareSelector};
 use rustls::crypto::SupportedKxGroup;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tls_net::{
-    CipherSuite, ClientAuth, Event, Group, HandshakeKind, KeySource, Policy, TlsClient, TlsError,
-    TlsServer, TrustAnchors, Version,
+    BindingUnavailable, CipherSuite, ClientAuth, Event, Group, HandshakeKind, KeySource, Policy,
+    SessionState, TlsClient, TlsError, TlsServer, TrustAnchors, Version,
 };
 
 const LABEL: &[u8] = b"EXPORTER-Channel-Binding";
@@ -58,17 +58,6 @@ fn client_with(policy: Policy, on: bool) -> TlsClient {
         .resumption(0)
         .build()
         .unwrap()
-}
-
-fn stock_provider() -> rustls::crypto::CryptoProvider {
-    #[cfg(feature = "fips")]
-    let p = rustls::crypto::default_fips_provider();
-    #[cfg(all(feature = "aws-lc", not(feature = "fips")))]
-    let p = rustls::crypto::aws_lc_rs::default_provider();
-    #[cfg(not(feature = "aws-lc"))]
-    #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
-    let p = rustls::crypto::ring::default_provider();
-    p
 }
 
 fn stock_client_config(early_data: bool) -> Arc<rustls::ClientConfig> {
@@ -216,10 +205,7 @@ fn run<S: Ours>(ours: &mut S, theirs: &mut rustls::Connection) -> Result<(), Tls
     let mut done = false;
     for _ in 0..16 {
         if !done {
-            assert!(matches!(
-                ours.binding(),
-                Err(TlsError::WrongState | TlsError::ChannelBindingUnavailable)
-            ));
+            assert!(matches!(ours.binding(), Err(TlsError::WrongState)));
         }
         while theirs.wants_write() {
             theirs.write_tls(&mut to_ours).unwrap();
@@ -455,19 +441,16 @@ fn test_tls12_is_unavailable_on_both_sides() {
     let mut c = stock_client(&stock_client_config(false));
     run(&mut s, &mut c).unwrap();
     assert_eq!(s.info().unwrap().version, Version::Tls12);
-    assert_eq!(
-        s.channel_binding(),
-        Err(TlsError::ChannelBindingUnavailable)
-    );
+    let refused = Err(TlsError::ChannelBindingUnavailable(
+        BindingUnavailable::Tls12,
+    ));
+    assert_eq!(s.channel_binding(), refused);
 
     let cl = client_with(Policy::client_default(), true);
     let mut c = cl.connect("localhost").unwrap();
     let mut theirs = stock_server(&[&rustls::version::TLS12]);
     run(&mut c, &mut theirs).unwrap();
-    assert_eq!(
-        c.channel_binding(),
-        Err(TlsError::ChannelBindingUnavailable)
-    );
+    assert_eq!(c.channel_binding(), refused);
 }
 
 #[test]
@@ -475,15 +458,58 @@ fn test_off_by_default_on_both_sides() {
     let srv = server(false);
     let cl = client_with(Policy::client_default(), false);
     let (mut s, mut c) = (srv.accept().unwrap(), cl.connect("localhost").unwrap());
-    assert_eq!(
-        s.channel_binding(),
-        Err(TlsError::ChannelBindingUnavailable)
-    );
+    let off = Err(TlsError::ChannelBindingUnavailable(BindingUnavailable::Off));
+    assert_eq!(s.channel_binding(), off);
     pair(&mut s, &mut c);
     for r in [s.channel_binding(), c.channel_binding()] {
-        assert_eq!(r, Err(TlsError::ChannelBindingUnavailable));
+        assert_eq!(r, off);
         assert_eq!(r.unwrap_err().code(), 49);
     }
+}
+
+/// The value belongs to the connection, not to its current keys: a key
+/// update, and the close of either side, leave it as it was.
+#[test]
+fn test_value_stays_after_a_key_update_and_after_close() {
+    fn check<S: Ours + common::Side>(ours: &mut S, theirs: &mut rustls::Connection) {
+        use std::io::Write;
+        run(ours, theirs).unwrap();
+        let value = ours.binding().unwrap();
+        assert_eq!(value, exported(theirs));
+
+        let (mut to_ours, mut out) = (Vec::new(), vec![0u8; 64 * 1024]);
+        theirs.refresh_traffic_keys().unwrap();
+        theirs.writer().write_all(b"under new keys").unwrap();
+        while theirs.wants_write() {
+            theirs.write_tls(&mut to_ours).unwrap();
+        }
+        ours.step_once(&mut to_ours, &mut out).unwrap();
+        assert!(to_ours.is_empty());
+        assert_eq!(ours.binding().unwrap(), value);
+        assert_eq!(exported(theirs), value);
+
+        ours.close(&mut out).unwrap();
+        assert_eq!(ours.binding().unwrap(), value);
+        theirs.send_close_notify();
+        while theirs.wants_write() {
+            theirs.write_tls(&mut to_ours).unwrap();
+        }
+        for _ in 0..8 {
+            if ours.state() == SessionState::Closed {
+                break;
+            }
+            let consumed = ours.step(&mut to_ours, &mut out).unwrap().consumed;
+            to_ours.drain(..consumed);
+        }
+        assert_eq!(ours.state(), SessionState::Closed);
+        assert_eq!(ours.binding().unwrap(), value);
+    }
+
+    let mut s = server(true).accept().unwrap();
+    check(&mut s, &mut stock_client(&stock_client_config(false)));
+    let cl = client_with(Policy::client_default(), true);
+    let mut c = cl.connect("localhost").unwrap();
+    check(&mut c, &mut stock_server(&[&rustls::version::TLS13]));
 }
 
 #[test]
@@ -561,7 +587,20 @@ fn test_with_a_key_log_sink_too() {
     let mut c = stock_client(&stock_client_config(false));
     run(&mut s, &mut c).unwrap();
     assert_eq!(s.channel_binding().unwrap(), exported(&c));
-    let labels = sink.0.lock().unwrap().clone();
-    assert!(labels.iter().any(|l| l == "EXPORTER_SECRET"));
-    assert!(labels.iter().any(|l| l == "SERVER_TRAFFIC_SECRET_0"));
+    let has = |l: &str| sink.0.lock().unwrap().iter().any(|x| x == l);
+    assert!(has("EXPORTER_SECRET") && has("SERVER_TRAFFIC_SECRET_0"));
+
+    // The same on a client.
+    sink.0.lock().unwrap().clear();
+    let cl = TlsClient::builder()
+        .trust(TrustAnchors::from_pem(&data("ca.pem")).unwrap())
+        .channel_binding(true)
+        .dangerous_key_log(Arc::clone(&sink) as Arc<dyn tls_net::KeyLogSink>)
+        .build()
+        .unwrap();
+    let mut c = cl.connect("localhost").unwrap();
+    let mut theirs = stock_server(&[&rustls::version::TLS13]);
+    run(&mut c, &mut theirs).unwrap();
+    assert_eq!(c.channel_binding().unwrap(), exported(&theirs));
+    assert!(has("EXPORTER_SECRET") && has("SERVER_TRAFFIC_SECRET_0"));
 }

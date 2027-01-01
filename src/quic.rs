@@ -623,15 +623,19 @@ impl QuicSession {
 
     /// The RFC 9266 `tls-exporter` channel binding, as
     /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding):
-    /// from rustls's own exporter, which QUIC connections have.
+    /// from rustls's own exporter, which QUIC connections have. The same
+    /// rules for its use hold.
     ///
     /// # Errors
     ///
     /// `WrongState` before the handshake completes; `SessionFailed` after a
-    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on.
+    /// failure; `ChannelBindingUnavailable(Off)` (`TLS-0049`) when it is not
+    /// on. QUIC is always TLS 1.3.
     pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
         if !self.binding {
-            return Err(TlsError::ChannelBindingUnavailable);
+            return Err(TlsError::ChannelBindingUnavailable(
+                crate::error::BindingUnavailable::Off,
+            ));
         }
         if self.state == SessionState::Failed {
             return Err(TlsError::SessionFailed);

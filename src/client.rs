@@ -625,7 +625,8 @@ impl ClientBuilder {
     /// RFC 9266 `tls-exporter` channel binding on every TLS 1.3 session:
     /// [`ClientSession::channel_binding`](crate::ClientSession::channel_binding).
     /// Off by default; as [`ServerBuilder::channel_binding`](crate::ServerBuilder::channel_binding)
-    /// (D-163).
+    /// (D-163). With it on, allow TLS 1.3 only ([`Policy::modern`]): the
+    /// client default also takes TLS 1.2, which has no value.
     pub fn channel_binding(mut self, on: bool) -> Self {
         self.channel_binding = on;
         self

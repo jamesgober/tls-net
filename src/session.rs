@@ -249,7 +249,7 @@ impl<C: Engine> Core<C> {
     pub(crate) fn fail(&mut self, e: TlsError) -> TlsError {
         self.state = SessionState::Failed;
         if let Some(b) = &self.binding {
-            b.wipe();
+            b.failed();
         }
         self.failure = Some(e.code());
         if let TlsError::AlertReceived { alert } = e {
@@ -749,7 +749,9 @@ impl<C: Engine> Core<C> {
     /// completed, only for TLS 1.3 (D-163).
     pub(crate) fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
         if !self.binding_on {
-            return Err(TlsError::ChannelBindingUnavailable);
+            return Err(TlsError::ChannelBindingUnavailable(
+                error::BindingUnavailable::Off,
+            ));
         }
         #[cfg(test)]
         if let (Some(b), Some(c)) = (&self.binding, &self.conn) {
@@ -976,6 +978,8 @@ impl ServerSession {
                     // The group choice first, then this connection's own copy of
                     // whatever it chose (D-165, D-163).
                     let config = state.config_for(slot.group, &view)?;
+                    #[cfg(test)]
+                    let config = binds_full_config(state, slot.group).unwrap_or(config);
                     let config = bind_server(&mut self.core, config, state.channel_binding);
                     match UnbufferedServerConnection::new(config) {
                         Ok(conn) => self.core.set_conn(conn),
@@ -1155,11 +1159,26 @@ impl ServerSession {
     /// to bind an authentication exchange inside the connection to it.
     /// Needs `channel_binding(true)` on the builder (D-163).
     ///
+    /// Put the value inside what the peer signs or MACs: a signed login
+    /// message, SCRAM's `c=` field (type name `tls-exporter`). Sending it
+    /// next to a password or a token and comparing it proves nothing: whoever
+    /// sits between the two ends knows both values and can swap them. The
+    /// value is not secret and not a key. Use it for one authentication on
+    /// one connection (RFC 9266, section 4.1), and verify the MAC or the
+    /// signature in constant time. It does not say who the peer is: that
+    /// comes from the certificate (`info().peer_verified`) or from the
+    /// exchange it is bound to.
+    ///
+    /// Code that relies on it allows TLS 1.3 only (`Policy::modern()`) and
+    /// takes every error here as a failed login, never as a reason to go on
+    /// without the binding. `docs/API.md` has an example.
+    ///
     /// # Errors
     ///
     /// `WrongState` before the handshake completes; `SessionFailed` after a
-    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on,
-    /// or the connection is TLS 1.2.
+    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on
+    /// (`Off`, whatever the session's state), or the connection is TLS 1.2
+    /// (`Tls12`).
     pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
         self.core.channel_binding()
     }
@@ -1168,6 +1187,21 @@ impl ServerSession {
     #[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
     pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
         self.core.capture()
+    }
+}
+
+/// The planted fault `BindsFullConfig` (D-163): the host group's full
+/// configuration, in place of the one the group choice picked.
+#[cfg(test)]
+fn binds_full_config(
+    state: &ServerState,
+    group: usize,
+) -> Option<std::sync::Arc<rustls::ServerConfig>> {
+    use crate::binding::{Fault, fault};
+    if fault::on(Fault::BindsFullConfig) {
+        state.configs.get(group).cloned()
+    } else {
+        None
     }
 }
 
@@ -1374,11 +1408,26 @@ impl ClientSession {
     /// to bind an authentication exchange inside the connection to it.
     /// Needs `channel_binding(true)` on the builder (D-163).
     ///
+    /// Put the value inside what the peer signs or MACs: a signed login
+    /// message, SCRAM's `c=` field (type name `tls-exporter`). Sending it
+    /// next to a password or a token and comparing it proves nothing: whoever
+    /// sits between the two ends knows both values and can swap them. The
+    /// value is not secret and not a key. Use it for one authentication on
+    /// one connection (RFC 9266, section 4.1), and verify the MAC or the
+    /// signature in constant time. It does not say who the peer is: that
+    /// comes from the certificate (`info().peer_verified`) or from the
+    /// exchange it is bound to.
+    ///
+    /// Code that relies on it allows TLS 1.3 only (`Policy::modern()`) and
+    /// takes every error here as a failed login, never as a reason to go on
+    /// without the binding. `docs/API.md` has an example.
+    ///
     /// # Errors
     ///
     /// `WrongState` before the handshake completes; `SessionFailed` after a
-    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on,
-    /// or the connection is TLS 1.2.
+    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on
+    /// (`Off`, whatever the session's state), or the connection is TLS 1.2
+    /// (`Tls12`).
     pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
         self.core.channel_binding()
     }

@@ -156,7 +156,8 @@ impl<S: Read + Write> TlsStream<S> {
     }
 
     /// The RFC 9266 channel binding, as
-    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding).
+    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding),
+    /// which says how to use it.
     ///
     /// # Errors
     ///

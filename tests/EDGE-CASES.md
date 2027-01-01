@@ -103,7 +103,7 @@ Checked for 0.14.0: 82 groups (the plan counted 59 before QUIC and the groups ad
 | L-7 | STARTTLS: leftovers refused, against a scripted server and a real MTA | `attacks::test_t5_*`, `consumers::test_starttls_*` |
 | L-8 | No provider, no anchors | `lib::test_no_provider_every_constructor_refuses` |
 | L-9 | Post-quantum against stock rustls both ways; classic fallback; turned off on either side; required and off together; a ring build | `post_quantum::test_*` (0.13) |
-| L-10 | Channel binding: against rustls's exporter both ways on every TLS 1.3 suite; HelloRetryRequest, resumption, early data asked for; TLS 1.2, off, before completion, after failure; a reload; over TCP and QUIC; one client random twice; the secret wiped on failure and drop; planted faults | `channel_binding::test_*`, `binding::tests::*`, `quic::test_channel_binding_over_quic`, `alloc::test_channel_binding_allocations_per_handshake` (0.14) |
+| L-10 | Channel binding: against rustls's exporter both ways on every TLS 1.3 suite; HelloRetryRequest, resumption, early data asked for; TLS 1.2, off, before completion, after failure; a reload; a key update and a close; over TCP and QUIC; against Go both ways; fixed vectors; one client random twice; the secret wiped on failure, on a failed completion, and on drop; planted faults | `channel_binding::test_*`, `binding::tests::*`, `quic::test_channel_binding_over_quic*`, `go::test_go_*_channel_binding_matches`, `alloc::test_channel_binding_allocations_per_handshake` (0.14) |
 
 ## Concurrency
 

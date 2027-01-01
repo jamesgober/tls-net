@@ -152,7 +152,7 @@ A `TlsClient` holds one rustls configuration, its trust anchors (Mozilla's, the 
 
 ## Channel binding
 
-With `channel_binding(true)`, a TCP session gets its own copy of the host group's rustls configuration when its hello picks one, with a key log that accepts the exporter master secret and nothing else. At completion the 32-byte RFC 9266 value is derived from it with the suite's own rustls HKDF, and the secret is wiped; a failure or a dropped session wipes it too. The copy is shallow, so certificates, the session cache, and the ticket keys stay shared and resumption works as before. A QUIC session asks rustls's exporter. With rustls 0.24 the capture goes and rustls's exporter answers the same calls (D-163).
+With `channel_binding(true)`, a TCP session gets its own copy of the host group's rustls configuration when its hello picks one, with a key log that accepts the exporter master secret and nothing else. At completion the 32-byte RFC 9266 value is derived from it with the suite's own rustls HKDF, and tls-net's copy of the secret is wiped; a failure or a dropped session wipes it too. rustls keeps its own, as it always does. Only the ALPN list is copied with the configuration; certificates, the session cache, and the ticket keys stay shared and resumption works as before. A QUIC session asks rustls's exporter. With rustls 0.24 the capture goes and rustls's exporter answers the same calls (D-163).
 
 ## The net-io seam
 

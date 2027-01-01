@@ -6,15 +6,18 @@
 //
 // The client makes -conns connections with one session cache, sends an
 // HTTP/1.1 request on each, and prints one line per connection:
-// "conn=1 version=TLS1.3 alpn=h2 resumed=false reply=<first line>".
+// "conn=1 version=TLS1.3 alpn=h2 resumed=false binding=<hex> reply=<first line>".
 // The server prints "listening <addr>", then answers each connection's first
-// line with "version=.. alpn=.. client=<first DNS name or none> resumed=..".
+// line with "version=.. alpn=.. client=<first DNS name or none> resumed=..
+// binding=<hex> echo=..". The binding is the RFC 9266 tls-exporter value from
+// Go's own key schedule, or "none" on TLS 1.2.
 package main
 
 import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -85,6 +88,18 @@ func version(v uint16) string {
 	return fmt.Sprintf("0x%04x", v)
 }
 
+// binding is the RFC 9266 tls-exporter channel binding.
+func binding(st tls.ConnectionState) string {
+	if st.Version != tls.VersionTLS13 {
+		return "none"
+	}
+	v, err := st.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)
+	if err != nil {
+		return "error"
+	}
+	return hex.EncodeToString(v)
+}
+
 func client(args []string) {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	addr := fs.String("addr", "", "host:port")
@@ -115,8 +130,8 @@ func client(args []string) {
 			os.Exit(1)
 		}
 		lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-		fmt.Printf("conn=%d version=%s alpn=%s resumed=%v reply=%s\n", i,
-			version(st.Version), st.NegotiatedProtocol, st.DidResume,
+		fmt.Printf("conn=%d version=%s alpn=%s resumed=%v binding=%s reply=%s\n", i,
+			version(st.Version), st.NegotiatedProtocol, st.DidResume, binding(st),
 			strings.TrimSpace(lines[len(lines)-1]))
 	}
 }
@@ -160,6 +175,6 @@ func answer(conn *tls.Conn) {
 	if len(st.PeerCertificates) > 0 && len(st.PeerCertificates[0].DNSNames) > 0 {
 		who = st.PeerCertificates[0].DNSNames[0]
 	}
-	fmt.Fprintf(conn, "version=%s alpn=%s client=%s resumed=%v echo=%s\n",
-		version(st.Version), st.NegotiatedProtocol, who, st.DidResume, strings.TrimSpace(line))
+	fmt.Fprintf(conn, "version=%s alpn=%s client=%s resumed=%v binding=%s echo=%s\n",
+		version(st.Version), st.NegotiatedProtocol, who, st.DidResume, binding(st), strings.TrimSpace(line))
 }

@@ -8,6 +8,19 @@ pub fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
+/// rustls's own provider for this build, for stock rustls peers.
+#[cfg(any(feature = "aws-lc", feature = "ring"))]
+pub fn stock_provider() -> rustls::crypto::CryptoProvider {
+    #[cfg(feature = "fips")]
+    let p = rustls::crypto::default_fips_provider();
+    #[cfg(all(feature = "aws-lc", not(feature = "fips")))]
+    let p = rustls::crypto::aws_lc_rs::default_provider();
+    #[cfg(not(feature = "aws-lc"))]
+    #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
+    let p = rustls::crypto::ring::default_provider();
+    p
+}
+
 /// Either session kind.
 pub trait Side {
     fn step<'i>(

@@ -144,11 +144,13 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [ ] Measure the copies' memory and build time and the choice's per-hello cost on a quiet machine; replace the estimates in D-164 and D-165.
 
 ## v0.14.0 - Channel binding
-Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by default, TLS 1.3 only, equal byte for byte to rustls's own exporter on stock rustls peers both ways, with the secret wiped at completion, on failure, and on drop, and planted faults caught (D-163, T-33).
-- [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`).
-- [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI.
+Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by default, TLS 1.3 only, equal byte for byte to rustls's own exporter on stock rustls peers both ways, with tls-net's copy of the secret wiped at completion, on failure, and on drop, and planted faults caught (D-163, T-33).
+- [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`), which says whether it is off or TLS 1.2.
+- [x] How to use the value, with a right example and two wrong ones (`docs/API.md`).
+- [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI; against Go both ways (`tests/go.rs`).
 - [x] A daily advisory check on a fresh lock file (`audit.yml`).
 - [ ] Time per handshake with channel binding on and off, benchmarked on a quiet machine.
+- [ ] A way to read the value under net-io: `TlsInfo` needs a field for it, in a net-io release.
 - [ ] With rustls 0.24 stable: rustls's exporter behind the same calls, the capture removed, and `export_keying_material` added (D-124).
 
 ## Measurement on CI
