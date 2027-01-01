@@ -11,20 +11,54 @@
 
 ## [Unreleased]
 
+---
+
+## [0.13.1] - 2026-12-31
+
+Key exchange after rustls 0.23.49.
+
+### Fixed
+
+- **A second round trip for many clients.** rustls 0.23.49, a patch release
+  that `cargo update` pulls in, changed how a server picks the key exchange
+  group: it takes the most secure group both sides list (post-quantum
+  hybrids, then P-384, then X25519 and P-256) and asks the client to retry
+  when it sent no key share for that group. Clients that share X25519 and
+  also list P-384 got a HelloRetryRequest from every tls-net server: OpenSSL
+  3.0 to 3.4 with default settings (curl, Python, .NET on Linux), Go before
+  1.24, Java, and Go 1.24 against a server without post-quantum. That is one
+  more round trip per handshake (two more QUIC Initial packets), P-384 work
+  instead of X25519 on the server, and `Policy::groups`' order no longer
+  honoured. No handshake failed because of it, except in one edge: the
+  second ClientHello counts against `HandshakeLimits::max_handshake_bytes`,
+  so a budget set within about 0.5 KiB of what a client already sends could
+  refuse it. A tls-net server now chooses the group itself for a TLS 1.3
+  hello and hands rustls a configuration that lists only that group:
+  1. a post-quantum group both sides list: rustls's choice (with a retry if
+     the client did not share it, so post-quantum is never traded for a
+     classic share);
+  2. otherwise the first group in the policy's order that the client sent
+     a share for;
+  3. otherwise rustls's choice.
+
+  A TLS 1.2 handshake, and a hello tls-net cannot fully read, keep the full
+  list. QUIC takes the same path.
+
+  **Workaround without upgrading:** drop P-384 from the server's policy
+  (`Policy::compatible().groups(&[Group::X25519MlKem768, Group::X25519,
+  Group::Secp256r1])`, without the hybrid in a ring build and without
+  X25519 in a FIPS build), or pin `rustls = "=0.23.48"`.
+
 ### Changed
 
-- rustls 0.23.49 is the minimum. It changes how key exchange groups are
-  chosen: a server now takes the most secure group both sides allow
-  (post-quantum hybrids, then P-384, then X25519 and P-256) rather than
-  following the configured order, and a client sends a key share for its
-  first post-quantum and first classic group. A client without post-quantum
-  that lists P-384 but sends an X25519 share now gets one HelloRetryRequest.
-- A tls-net client picks its key shares so a rustls 0.23.49 server needs no
-  HelloRetryRequest: with post-quantum, the hybrid and its X25519 half as
-  before; without it (post-quantum off, or a ring build), P-384. Without
-  this, every handshake between two tls-net ends in a ring build took a
-  retry.
-  The `Policy::groups` docs describe the new behaviour, and the tests follow it.
+- rustls 0.23.49 is the minimum.
+- A tls-net client without post-quantum (turned off, or a ring build) sends
+  key shares for its first classic group and P-384, so neither a rustls
+  0.23.49 server (which takes P-384) nor a server that takes any offered
+  share (which takes the cheaper group) asks for a retry. With
+  post-quantum, the client sends the hybrid and its X25519 half, as before.
+- `Policy::groups` and `HandshakeLimits::max_handshake_bytes` document the
+  above.
 
 ---
 
@@ -582,7 +616,12 @@ The scaffold and the plan. No functional code yet.
 - `dev/PLAN.md` (purpose, scope, architecture, threats, ecosystem, open
   decisions, decision log), `dev/DIRECTIVES.md`, and `dev/ROADMAP.md`.
 
-[Unreleased]: https://github.com/jamesgober/tls-net/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/jamesgober/tls-net/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/jamesgober/tls-net/compare/v0.13.0...v0.13.1
+[0.13.0]: https://github.com/jamesgober/tls-net/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/jamesgober/tls-net/compare/v0.11.1...v0.12.0
+[0.11.1]: https://github.com/jamesgober/tls-net/compare/v0.11.0...v0.11.1
+[0.11.0]: https://github.com/jamesgober/tls-net/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jamesgober/tls-net/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/jamesgober/tls-net/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jamesgober/tls-net/compare/v0.8.0...v0.9.0

@@ -927,6 +927,26 @@ impl<'a> ClientHelloView<'a> {
         })
     }
 
+    /// The key shares as `(group, length, first byte of the key)`, in wire
+    /// order, for the server's choice of group (D-165). The parser has
+    /// checked that the entries fill the extension exactly.
+    pub(crate) fn key_share_shapes(&self) -> impl Iterator<Item = (u16, usize, Option<u8>)> + 'a {
+        let stream = self.stream;
+        let span = self.key_share.unwrap_or_default();
+        let mut c = stream.cursor(span.pos());
+        let end = span.pos() + span.len();
+        std::iter::from_fn(move || {
+            if c.pos >= end {
+                return None;
+            }
+            let group = c.u16()?;
+            let len = usize::from(c.u16()?);
+            let first = if len == 0 { None } else { stream.byte(c.pos) };
+            c.skip(len);
+            Some((group, len, first))
+        })
+    }
+
     /// Whether the hello offers a pre-shared key (resumption).
     #[must_use]
     pub fn has_pre_shared_key(&self) -> bool {

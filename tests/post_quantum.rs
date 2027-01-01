@@ -15,6 +15,15 @@ use tls_net::{Event, Group, KeySource, Policy, TlsClient, TlsError, TlsServer};
 
 const X25519MLKEM768: u16 = 0x11ec;
 
+/// tls-net's first classic group: X25519, or P-256 in a FIPS build, where
+/// X25519 is not approved and every preset leaves it out (D-095).
+#[cfg(feature = "aws-lc")]
+const CLASSIC: Group = if cfg!(feature = "fips") {
+    Group::Secp256r1
+} else {
+    Group::X25519
+};
+
 fn server(policy: Policy) -> TlsServer {
     TlsServer::builder()
         .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
@@ -174,8 +183,8 @@ mod aws_lc {
 
     #[test]
     fn test_classic_stock_client_falls_back_to_a_classic_group() {
-        // The stock client's first classic group: secp384r1 in rustls
-        // 0.23.48's order.
+        // The stock client shares its first classic group, P-384 in rustls
+        // 0.23.49's order, and the server takes the share (D-165).
         let srv = server(Policy::compatible());
         let mut ours = srv.accept().unwrap();
         let mut theirs = stock_client(true);
@@ -207,10 +216,11 @@ mod aws_lc {
             let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
             to_c.extend_from_slice(&out[..w]);
         }
-        // Without a post-quantum group the client sends its share for
-        // P-384, the group rustls servers rank first, so no retry (D-164).
+        // Without a post-quantum group the client shares its first classic
+        // group and P-384 (D-164); a tls-net server takes the first in its
+        // policy's order (D-165), no retry.
         let info = s.info().unwrap();
-        assert_eq!(info.group, Some(Group::Secp384r1));
+        assert_eq!(info.group, Some(CLASSIC));
         assert_eq!(info.kind, tls_net::HandshakeKind::Full);
         let (groups, shares) = seen.0.lock().unwrap().clone();
         assert!(
@@ -218,8 +228,12 @@ mod aws_lc {
             "{groups:x?}"
         );
         assert!(!shares.contains(&X25519MLKEM768), "{shares:x?}");
-        assert_eq!(shares, [Group::Secp384r1.wire()], "{shares:x?}");
-        // And against a stock rustls server that prefers the hybrid.
+        assert_eq!(
+            shares,
+            [CLASSIC.wire(), Group::Secp384r1.wire()],
+            "{shares:x?}"
+        );
+        // A stock rustls server ranks P-384 first, and has its share.
         let mut ours = classic.connect("localhost").unwrap();
         let mut theirs = stock_server();
         run(&mut ours, &mut theirs).unwrap();
@@ -231,8 +245,8 @@ mod aws_lc {
     #[test]
     fn test_post_quantum_turned_off_on_the_server() {
         // The stock client sends a hybrid share and a P-384 one (its first
-        // classic group), so a server with post-quantum off takes P-384
-        // without a HelloRetryRequest (rustls 0.23.49, D-164).
+        // classic group); a server with post-quantum off takes the P-384
+        // share, no retry (D-165).
         let srv = server(Policy::compatible().allow_post_quantum(false));
         let mut ours = srv.accept().unwrap();
         let mut theirs = stock_client(false);
@@ -324,9 +338,9 @@ fn test_summary_reports_the_switch() {
     assert!(!off.groups.is_empty());
 }
 
-/// A ring build keeps classic groups: the default policy works and
-/// negotiates the stock ring client's first group (secp384r1 in rustls
-/// 0.23.48's ring order), which is classic.
+/// A ring build keeps classic groups: the default policy works and takes
+/// the stock ring client's share, for its first group (P-384 in rustls
+/// 0.23.49's ring order), with no retry.
 #[cfg(all(feature = "ring", not(feature = "aws-lc")))]
 #[test]
 fn test_ring_build_negotiates_a_classic_group() {
@@ -337,11 +351,13 @@ fn test_ring_build_negotiates_a_classic_group() {
     let group = ours.info().unwrap().group.unwrap();
     assert!(!group.is_post_quantum());
     assert_eq!(group, Group::Secp384r1);
+    assert_eq!(ours.info().unwrap().kind, tls_net::HandshakeKind::Full);
     assert_eq!(srv.stats().post_quantum_handshakes, 0);
 }
 
-/// Two tls-net ends in a ring build: the client sends its P-384 share, the
-/// group the server ranks first, so there is no HelloRetryRequest (D-164).
+/// Two tls-net ends in a ring build: the client shares X25519 and P-384
+/// (D-164), the server takes X25519, first in its policy (D-165), so there
+/// is no HelloRetryRequest.
 #[cfg(not(feature = "aws-lc"))]
 #[test]
 fn test_ring_build_tls_net_to_tls_net_needs_no_retry() {
@@ -361,6 +377,6 @@ fn test_ring_build_tls_net_to_tls_net_needs_no_retry() {
         to_c.extend_from_slice(&out[..w]);
     }
     let info = s.info().unwrap();
-    assert_eq!(info.group, Some(Group::Secp384r1));
+    assert_eq!(info.group, Some(Group::X25519));
     assert_eq!(info.kind, tls_net::HandshakeKind::Full);
 }

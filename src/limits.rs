@@ -64,6 +64,11 @@ impl HandshakeLimits {
 
     /// Inbound handshake bytes, 4 KiB to 1 MiB.
     ///
+    /// Everything the peer sends before the handshake completes counts,
+    /// both ClientHellos included when a server asks for a retry: leave
+    /// room for a second hello (0.3 to 1.5 KiB) above what clients send
+    /// when their groups and the server's do not line up (D-165).
+    ///
     /// # Errors
     ///
     /// `PolicyInvalid` outside the range.

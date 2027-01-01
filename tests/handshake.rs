@@ -77,7 +77,8 @@ fn test_hello_retry_request_completes_with_alpn() {
     use tls_net::{AlpnPolicy, Group};
     // A group the client lists but sends no share for: with aws-lc it sends
     // the hybrid and its classic half (X25519, or P-256 in a FIPS build),
-    // with ring only P-384 (D-164).
+    // with ring X25519 and P-384 (D-164). One group in the server's policy
+    // leaves nothing to choose, so rustls asks for it.
     let unshared = if cfg!(feature = "aws-lc") {
         Group::Secp384r1
     } else {
