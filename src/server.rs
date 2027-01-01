@@ -226,6 +226,8 @@ pub(crate) struct Group {
 pub(crate) struct ServerState {
     /// One rustls configuration per host group.
     pub(crate) configs: Vec<Arc<rustls::ServerConfig>>,
+    /// Each host group's copies with one key exchange group (D-165).
+    pub(crate) choices: Vec<crate::kx::Choices>,
     pub(crate) groups: Vec<Group>,
     pub(crate) table: Arc<SniTable>,
     pub(crate) hello_limits: HelloLimits,
@@ -241,6 +243,24 @@ pub(crate) struct ServerState {
     pub(crate) quic_refusal: Option<&'static str>,
     /// RFC 9266 channel binding, the same in every snapshot (D-163).
     pub(crate) channel_binding: bool,
+}
+
+impl ServerState {
+    /// The configuration for a hello in host group `group`: one of the
+    /// group's copies with a single key exchange group, or its full
+    /// configuration (D-165).
+    pub(crate) fn config_for(
+        &self,
+        group: usize,
+        view: &crate::hello::ClientHelloView<'_>,
+    ) -> Result<Arc<rustls::ServerConfig>, TlsError> {
+        let full = self.configs.get(group).ok_or(TlsError::Other)?;
+        let config = match self.choices.get(group) {
+            Some(c) => c.pick(full, view),
+            None => full,
+        };
+        Ok(Arc::clone(config))
+    }
 }
 
 /// The refusal when rustls's QUIC check fails on a policy with TLS 1.3.
@@ -620,6 +640,12 @@ impl TlsServer {
             });
         }
         report
+    }
+
+    /// The current snapshot, for the tests.
+    #[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
+    pub(crate) fn state_for_tests(&self) -> crate::sync::Shared<ServerState> {
+        self.inner.snapshot.load()
     }
 
     /// The crypto provider: `"aws-lc-rs"`, `"aws-lc-rs (FIPS)"`, or `"ring"`.
@@ -1491,6 +1517,7 @@ impl ServerBuilder {
         let table = Arc::new(table);
 
         let mut configs = Vec::with_capacity(settings.len());
+        let mut all_choices = Vec::with_capacity(settings.len());
         let mut groups = Vec::with_capacity(settings.len());
         // Every host group must be able to run QUIC, since the group is
         // known only once the ClientHello has arrived.
@@ -1534,51 +1561,86 @@ impl ServerBuilder {
             }
             let provider = policy.provider()?;
             let verifier = auth.verifier(&provider)?;
-            let mut config = rustls::ServerConfig::builder_with_provider(provider)
-                .with_protocol_versions(&policy.rustls_versions())
-                .map_err(|_| TlsError::PolicyInvalid {
-                    reason: "the provider cannot serve these versions",
-                })?
-                .with_client_cert_verifier(verifier)
-                .with_cert_resolver(Arc::new(GroupResolver {
-                    table: Arc::clone(&table),
-                    group,
-                }));
-            config.alpn_protocols = alpn.iter().map(|a| a.as_bytes().to_vec()).collect();
-            config.ignore_client_order = policy.server_order_wins();
-            config.max_fragment_size = policy.fragment().map(|f| f + 5);
-            config.require_ems = policy.ems();
+            let resolver: Arc<dyn rustls::server::ResolvesServerCert> = Arc::new(GroupResolver {
+                table: Arc::clone(&table),
+                group,
+            });
             // Resumption is bound to the group's client-authentication rules
             // (D-125): rustls does not ask for a certificate again on resume.
             let bind = auth.binding();
-            config.session_storage = Arc::new(BoundCache {
+            let storage: Arc<dyn StoresServerSessions> = Arc::new(BoundCache {
                 inner: Arc::clone(&shared.cache),
                 bind,
             });
-            if let Some(ring) = &shared.tickets {
-                config.ticketer = Arc::new(BoundTickets {
+            let ticketer = shared.tickets.as_ref().map(|ring| {
+                Arc::new(BoundTickets {
                     ring: Arc::clone(ring),
                     bind,
-                });
-            }
-            config.send_tls13_tickets = if policy.preset() == Preset::Internal {
-                0
-            } else {
-                per_handshake
-            };
+                }) as Arc<dyn rustls::server::ProducesTickets>
+            });
+            // One key log for the group and its copies; rustls would give
+            // each configuration its own.
             #[cfg(feature = "dangerous-keylog")]
-            if let Some(sink) = &self.key_log {
-                config.key_log = Arc::new(KeyLogAdapter(Arc::clone(sink)));
-            }
-            if policy.requires_fips() && !config.fips() {
-                return Err(TlsError::FipsUnavailable);
-            }
+            let key_log: Arc<dyn rustls::KeyLog> = match &self.key_log {
+                Some(sink) => Arc::new(KeyLogAdapter(Arc::clone(sink))),
+                None => Arc::new(rustls::NoKeyLog),
+            };
+            #[cfg(not(feature = "dangerous-keylog"))]
+            let key_log: Arc<dyn rustls::KeyLog> = Arc::new(rustls::NoKeyLog);
+            let versions = policy.rustls_versions();
+            // The host group's configuration from a provider: the full one,
+            // and the copies with one key exchange group, which share every
+            // Arc above (D-165).
+            let make = |provider: Arc<rustls::crypto::CryptoProvider>,
+                        copy: bool|
+             -> Result<rustls::ServerConfig, TlsError> {
+                let wants = rustls::ServerConfig::builder_with_provider(provider)
+                    .with_protocol_versions(&versions)
+                    .map_err(|_| TlsError::PolicyInvalid {
+                        reason: "the provider cannot serve these versions",
+                    })?;
+                #[cfg(test)]
+                let wants = if copy && crate::kx::fault::on(crate::kx::Fault::NoClientAuth) {
+                    wants.with_no_client_auth()
+                } else {
+                    wants.with_client_cert_verifier(Arc::clone(&verifier))
+                };
+                #[cfg(not(test))]
+                let wants = {
+                    let _ = copy;
+                    wants.with_client_cert_verifier(Arc::clone(&verifier))
+                };
+                let mut config = wants.with_cert_resolver(Arc::clone(&resolver));
+                config.alpn_protocols = alpn.iter().map(|a| a.as_bytes().to_vec()).collect();
+                config.ignore_client_order = policy.server_order_wins();
+                config.max_fragment_size = policy.fragment().map(|f| f + 5);
+                config.require_ems = policy.ems();
+                config.session_storage = Arc::clone(&storage);
+                if let Some(t) = &ticketer {
+                    config.ticketer = Arc::clone(t);
+                }
+                config.send_tls13_tickets = if policy.preset() == Preset::Internal {
+                    0
+                } else {
+                    per_handshake
+                };
+                config.key_log = Arc::clone(&key_log);
+                if policy.requires_fips() && !config.fips() {
+                    return Err(TlsError::FipsUnavailable);
+                }
+                Ok(config)
+            };
+            let config = make(Arc::clone(&provider), false)?;
             #[cfg(feature = "dangerous-keylog")]
             if self.key_log.is_some() && (config.fips() || policy.requires_fips()) {
                 return Err(TlsError::PolicyInvalid {
                     reason: "key logging is refused together with FIPS",
                 });
             }
+            let tls13 = versions
+                .iter()
+                .any(|v| v.version == rustls::ProtocolVersion::TLSv1_3);
+            let choices = crate::kx::Choices::new(&provider, tls13, |p| make(p, true))?;
             let client_auth = auth.is_enabled();
             // Left at its default, the budget grows for client certificates;
             // setting other limits does not count as setting this one (D-132).
@@ -1596,6 +1658,7 @@ impl ServerBuilder {
                 quic_refusal = Some(QUIC_NEEDS_AES_128);
             }
             configs.push(Arc::new(config));
+            all_choices.push(choices);
             groups.push(Group {
                 alpn_required: alpn_policy == AlpnPolicy::Required,
                 auth_required: auth.is_required(),
@@ -1605,6 +1668,7 @@ impl ServerBuilder {
 
         Ok(ServerState {
             configs,
+            choices: all_choices,
             groups,
             table,
             hello_limits: self.hello_limits,

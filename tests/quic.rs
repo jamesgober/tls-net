@@ -427,6 +427,55 @@ fn test_channel_binding_over_quic() {
     );
 }
 
+/// QUIC takes the same group choice as TCP (D-165): a client without
+/// post-quantum shares its first classic group and P-384, and the server
+/// takes the first in its policy's order instead of asking for anything.
+#[test]
+fn test_group_choice_over_quic() {
+    let classic = if cfg!(feature = "fips") {
+        tls_net::Group::Secp256r1
+    } else {
+        tls_net::Group::X25519
+    };
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .policy(Policy::client_default().allow_post_quantum(false))
+        .resumption(0)
+        .build()
+        .unwrap();
+    let mut c = cl.connect_quic("localhost", vec![1]).unwrap();
+    let mut s = server().accept_quic(vec![2]).unwrap();
+    handshake(&mut c, &mut s).unwrap();
+    let info = s.info().unwrap();
+    assert_eq!(info.group, Some(classic));
+    assert_eq!(info.kind, HandshakeKind::Full);
+    // One group in the server's policy that the client lists but does not
+    // share: rustls asks for it, and the retry completes over QUIC.
+    let p384 = Policy::compatible()
+        .groups(&[tls_net::Group::Secp384r1])
+        .unwrap();
+    let srv = server_builder().policy(p384).build().unwrap();
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .resumption(0)
+        .build()
+        .unwrap();
+    let mut c = cl.connect_quic("localhost", vec![1]).unwrap();
+    let mut s = srv.accept_quic(vec![2]).unwrap();
+    handshake(&mut c, &mut s).unwrap();
+    let info = s.info().unwrap();
+    assert_eq!(info.group, Some(tls_net::Group::Secp384r1));
+    let kind = if cfg!(feature = "aws-lc") {
+        HandshakeKind::FullWithHelloRetry
+    } else {
+        // A ring client already shares P-384 (D-164).
+        HandshakeKind::Full
+    };
+    assert_eq!(info.kind, kind);
+}
+
 #[test]
 fn test_no_alpn_refused_at_construction() {
     let e = TlsClient::builder()

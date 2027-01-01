@@ -763,6 +763,7 @@ impl ClientBuilder {
             Resumption::in_memory_sessions(self.resumption)
         };
         config.require_ems = self.policy.ems();
+        config.kx_selector = &RankedShares;
         config.max_fragment_size = self.policy.fragment().map(|f| f + 5);
         if self.policy.requires_fips() && !config.fips() {
             return Err(TlsError::FipsUnavailable);
@@ -799,6 +800,57 @@ impl ClientBuilder {
                 quic_refusal,
             }),
         })
+    }
+}
+
+/// The key shares a tls-net client sends in its first ClientHello (D-164).
+///
+/// With a post-quantum group allowed: that group and the hybrid's classic
+/// half, which rustls takes from the hybrid's own key exchange at no extra
+/// cost. Without one: the policy's first classic group and P-384. A rustls
+/// 0.23.49 server takes P-384, the classic group it ranks first, and a
+/// server that takes any share the client sent (tls-net's, OpenSSL's, Go's)
+/// takes the cheaper first group, so neither asks for a HelloRetryRequest.
+/// A group the server chose on an earlier connection (rustls's hint) is
+/// sent alone.
+#[derive(Debug)]
+struct RankedShares;
+
+impl rustls::client::KeyShareSelector for RankedShares {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        supported: &[&'static dyn rustls::crypto::SupportedKxGroup],
+    ) -> rustls::client::KeyShareSelection {
+        use rustls::NamedGroup as N;
+        let mut chosen = rustls::client::KeyShareSelection::new();
+        if let Some(hint) = hint {
+            return chosen.with(hint);
+        }
+        let index = |name: N| supported.iter().position(|g| g.name() == name);
+        if let Some(pq) = supported
+            .iter()
+            .position(|g| g.name().post_quantum_secure())
+        {
+            chosen.insert(pq);
+            let half = match supported[pq].name() {
+                N::X25519MLKEM768 => index(N::X25519),
+                N::secp256r1MLKEM768 => index(N::secp256r1),
+                N::secp384r1MLKEM1024 => index(N::secp384r1),
+                _ => None,
+            };
+            if let Some(half) = half {
+                chosen.insert(half);
+            }
+            return chosen;
+        }
+        if !supported.is_empty() {
+            chosen.insert(0);
+        }
+        if let Some(strong) = index(N::secp384r1) {
+            chosen.insert(strong);
+        }
+        chosen
     }
 }
 

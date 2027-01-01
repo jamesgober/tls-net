@@ -137,6 +137,12 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [x] `Policy::allow_post_quantum` (D-162); the hybrid stays the default with classic fallback.
 - [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
 
+## v0.13.1 - Key exchange after rustls 0.23.49
+- [x] rustls 0.23.49 as the minimum; the client's key shares (D-164).
+- [x] The server's group choice for TLS 1.3, over TCP and QUIC (D-165), with planted faults for each rule and condition.
+- [x] Interop with stock rustls servers (X25519 only, P-384 first) and OpenSSL-like and Go-like clients (`tests/key_exchange.rs`).
+- [ ] Measure the copies' memory and build time and the choice's per-hello cost on a quiet machine; replace the estimates in D-164 and D-165.
+
 ## v0.14.0 - Channel binding
 Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by default, TLS 1.3 only, equal byte for byte to rustls's own exporter on stock rustls peers both ways, with the secret wiped at completion, on failure, and on drop, and planted faults caught (D-163, T-33).
 - [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`).

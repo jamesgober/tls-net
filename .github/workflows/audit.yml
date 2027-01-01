@@ -1,0 +1,44 @@
+name: Audit
+
+# A daily check of the dependency tree against the RustSec advisory database,
+# so a new advisory shows up within a day even when nothing is pushed. The lock
+# file is generated fresh on every run, so the check covers the newest versions
+# a user would resolve today, not the ones CI resolved last time. It can also
+# be started by hand.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every feature except `fips` (decision D-042); the second deny step adds it.
+  FULL: aws-lc,ring,prebuilt-nasm,webpki-roots,platform-verifier,key-vault,net-io,ja3-md5,rustls-escape-hatch,dangerous-keylog,quic
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  audit:
+    name: Advisories (fresh lock file)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - name: Generate a fresh lock file
+        run: |
+          rm -f Cargo.lock
+          cargo generate-lockfile
+      - name: cargo audit
+        run: cargo audit
+      - name: cargo deny check advisories (all features but fips)
+        run: cargo deny --features ${{ env.FULL }} check advisories
+      - name: cargo deny check advisories (with fips)
+        run: cargo deny --all-features check advisories
