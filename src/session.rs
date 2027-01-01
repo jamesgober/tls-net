@@ -769,7 +769,7 @@ impl<C: Engine> Core<C> {
     }
 
     /// The capture, for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
     pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
         self.binding
             .as_ref()
@@ -1134,7 +1134,7 @@ impl ServerSession {
     }
 
     /// The capture, for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
     pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
         self.core.capture()
     }
@@ -1353,7 +1353,7 @@ impl ClientSession {
     }
 
     /// The capture, for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "aws-lc", feature = "ring")))]
     pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
         self.core.capture()
     }

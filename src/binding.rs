@@ -14,6 +14,12 @@
 //! When tls-net moves to rustls 0.24, whose unbuffered connections export
 //! keying material, this module goes and the public calls stay.
 
+// The test helpers below serve the handshake tests, which need a provider.
+#![cfg_attr(
+    all(test, not(any(feature = "aws-lc", feature = "ring"))),
+    allow(dead_code)
+)]
+
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -776,15 +782,8 @@ mod tests {
     /// connections, for every TLS 1.3 suite of each provider in the build.
     #[test]
     fn test_derive_matches_rustls_exporter_every_suite_and_provider() {
-        let mut providers = vec![crate::provider::parts().unwrap().base];
-        #[cfg(all(feature = "ring", feature = "aws-lc", not(feature = "fips")))]
-        providers.push({
-            #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
-            let p = rustls::crypto::ring::default_provider();
-            p
-        });
         let mut checked = 0;
-        for base in providers {
+        for base in providers() {
             let suites: Vec<_> = base
                 .cipher_suites
                 .iter()
@@ -813,6 +812,19 @@ mod tests {
             }
         }
         assert!(checked >= 2);
+    }
+
+    /// The build's provider, and ring as well when both are built.
+    fn providers() -> Vec<rustls::crypto::CryptoProvider> {
+        let base = crate::provider::parts().unwrap().base;
+        #[cfg(all(feature = "ring", feature = "aws-lc", not(feature = "fips")))]
+        {
+            #[allow(deprecated, reason = "ring has no post-quantum groups; see D-160")]
+            let ring = rustls::crypto::ring::default_provider();
+            vec![base, ring]
+        }
+        #[cfg(not(all(feature = "ring", feature = "aws-lc", not(feature = "fips"))))]
+        vec![base]
     }
 
     #[test]
