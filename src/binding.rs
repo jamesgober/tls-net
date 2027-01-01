@@ -469,10 +469,11 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
     use super::{Capture, EXPORTER_SECRET, Fault, LABEL, MAX_SECRET, derive, fault};
+    use crate::server::tests::CLOCK_AHEAD;
     use crate::session::{ClientSession, Event, MIN_OUTPUT_BUFFER, ServerSession};
     use crate::{
-        BindingUnavailable, ClientAuth, HandshakeKind, HandshakeLimits, KeySource, TlsClient,
-        TlsError, TlsServer, TrustAnchors,
+        BindingUnavailable, CertificateProblem, ClientAuth, HandshakeKind, HandshakeLimits,
+        KeySource, TlsClient, TlsError, TlsServer, TrustAnchors,
     };
 
     fn data(name: &str) -> Vec<u8> {
@@ -537,20 +538,26 @@ mod tests {
     static TLS13: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
     static TLS12: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
 
+    fn stock_client_builder(
+        provider: rustls::crypto::CryptoProvider,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert> {
+        let mut roots = rustls::RootCertStore::empty();
+        for c in CertificateDer::pem_slice_iter(&data("ca.pem")) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_root_certificates(roots)
+    }
+
     fn stock_client_config(
         provider: rustls::crypto::CryptoProvider,
         versions: &[&'static rustls::SupportedProtocolVersion],
         log: Arc<Recorder>,
     ) -> rustls::ClientConfig {
-        let mut roots = rustls::RootCertStore::empty();
-        for c in CertificateDer::pem_slice_iter(&data("ca.pem")) {
-            roots.add(c.unwrap()).unwrap();
-        }
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(versions)
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let mut config = stock_client_builder(provider, versions).with_no_client_auth();
         config.key_log = log;
         config
     }
@@ -847,8 +854,11 @@ mod tests {
 
     /// The capture is empty: in its state, and in its memory.
     fn check_empty(capture: &Capture) -> Result<(), String> {
-        if capture.holds_secret() || capture.holds_value() {
-            return Err("the capture still holds something".into());
+        if capture.holds_secret() {
+            return Err("the capture still holds the secret".into());
+        }
+        if capture.holds_value() {
+            return Err("the capture still holds the value".into());
         }
         if capture.bytes() != [0; MAX_SECRET] {
             return Err("bytes left in the capture".into());
@@ -912,28 +922,56 @@ mod tests {
         check_empty(&capture)
     }
 
-    /// The same for a server: an anonymous client resumes after a reload made
-    /// client certificates required, which the server finds at completion.
+    /// The same for a server, whose check at completion fails on a resumed
+    /// handshake: the client certificate in the ticket has expired since.
+    /// A reload with other client-certificate rules would not do: it ends
+    /// resumption (D-125), and the full handshake that follows fails inside
+    /// rustls, before there is a value.
     fn check_wiped_when_the_server_fails_at_completion() -> Result<(), String> {
-        let server = tls_server(true);
-        let config = stock_client_config(build_provider(false), TLS13, Arc::default());
+        let server = TlsServer::builder()
+            .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
+            .unwrap()
+            .client_auth(ClientAuth::required(
+                TrustAnchors::from_pem(&data("ca.pem")).unwrap(),
+            ))
+            .channel_binding(true)
+            .build()
+            .unwrap();
+        let chain: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(&data("client.pem"))
+                .map(Result::unwrap)
+                .collect();
+        let not_after = crate::der::parse_certificate(chain[0].as_ref())
+            .unwrap()
+            .not_after;
+        let key = PrivateKeyDer::from_pem_slice(&data("client.key")).unwrap();
+        let config = stock_client_builder(build_provider(false), TLS13)
+            .with_client_auth_cert(chain, key)
+            .unwrap();
         let config = Arc::new(config);
         let mut first = Pair::server_for(&server, connect(Arc::clone(&config)));
         first.finish().unwrap();
-        let ca = TrustAnchors::from_pem(&data("ca.pem")).unwrap();
-        let next = TlsServer::builder()
-            .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
+
+        let ahead = not_after
+            .duration_since(std::time::SystemTime::now())
             .unwrap()
-            .client_auth(ClientAuth::required(ca));
-        server.reload_handle().publish(next).unwrap();
+            .as_secs()
+            + 1;
         let mut p = Pair::server_for(&server, connect(config));
-        assert_eq!(p.finish(), Err(TlsError::PeerCertificateRequired));
-        assert_eq!(p.ours_value(), Err(TlsError::SessionFailed));
-        // The client resumed, so the failure came after the value was made.
+        CLOCK_AHEAD.set(ahead);
+        let end = p.finish();
+        CLOCK_AHEAD.set(0);
         assert_eq!(
             p.theirs.handshake_kind(),
             Some(rustls::HandshakeKind::Resumed)
         );
+        assert_eq!(
+            end,
+            Err(TlsError::PeerCertificateInvalid(
+                CertificateProblem::Expired
+            ))
+        );
+        assert_eq!(p.ours_value(), Err(TlsError::SessionFailed));
         check_empty(&p.capture())
     }
 
@@ -1131,12 +1169,17 @@ mod tests {
     #[test]
     fn test_planted_failure_keeping_bytes_is_caught() {
         let _planted = fault::plant(Fault::FailureKeepsBytes);
+        // Which of the two it holds shows where the failure came: before the
+        // handshake completed, or after the value was made.
+        assert_eq!(
+            check_wiped_when_the_handshake_fails().unwrap_err(),
+            "the capture still holds the secret"
+        );
         for check in [
-            check_wiped_when_the_handshake_fails,
             check_wiped_when_the_client_fails_at_completion,
             check_wiped_when_the_server_fails_at_completion,
         ] {
-            assert_eq!(check().unwrap_err(), "the capture still holds something");
+            assert_eq!(check().unwrap_err(), "the capture still holds the value");
         }
     }
 
@@ -1145,7 +1188,7 @@ mod tests {
         let _planted = fault::plant(Fault::DropKeepsBytes);
         assert_eq!(
             check_wiped_when_dropped_mid_handshake().unwrap_err(),
-            "the capture still holds something"
+            "the capture still holds the secret"
         );
     }
 
@@ -1160,7 +1203,7 @@ mod tests {
     fn test_planted_second_secret_is_caught() {
         let _planted = fault::plant(Fault::SecondSecretReplaces);
         let e = check_second_or_oversized_secret_wipes().unwrap_err();
-        assert_eq!(e, "the capture still holds something");
+        assert_eq!(e, "the capture still holds the secret");
     }
 
     #[test]

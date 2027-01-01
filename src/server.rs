@@ -286,10 +286,11 @@ pub(crate) fn quic_refusal(policy: &Policy, alpn: &[Alpn]) -> Option<&'static st
 }
 
 /// The wall clock for the checks at completion. Unit tests move it forward
-/// to reach a client certificate's expiry on resumption (D-125).
+/// to reach a client certificate's expiry on resumption (D-125), each on its
+/// own thread, so a test does not move it for the others.
 pub(crate) fn wall_clock() -> SystemTime {
     #[cfg(test)]
-    let ahead = Duration::from_secs(tests::CLOCK_AHEAD.load(std::sync::atomic::Ordering::Relaxed));
+    let ahead = Duration::from_secs(tests::CLOCK_AHEAD.get());
     #[cfg(not(test))]
     let ahead = Duration::ZERO;
     SystemTime::now() + ahead
@@ -1750,13 +1751,14 @@ pub fn server_from_files(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(any(feature = "aws-lc", feature = "ring"))]
     use crate::{Event, HandshakeKind, TlsClient, TrustAnchors};
 
-    pub(crate) static CLOCK_AHEAD: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(0);
+    thread_local! {
+        pub(crate) static CLOCK_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     #[cfg(any(feature = "aws-lc", feature = "ring"))]
     fn data(name: &str) -> Vec<u8> {
@@ -1835,9 +1837,9 @@ mod tests {
             .unwrap()
             .as_secs()
             + 1;
-        CLOCK_AHEAD.store(ahead, std::sync::atomic::Ordering::Relaxed);
+        CLOCK_AHEAD.set(ahead);
         let late = handshake(&server, &client);
-        CLOCK_AHEAD.store(0, std::sync::atomic::Ordering::Relaxed);
+        CLOCK_AHEAD.set(0);
         assert_eq!(
             late,
             Err(TlsError::PeerCertificateInvalid(
