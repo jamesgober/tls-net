@@ -216,31 +216,38 @@ mod aws_lc {
             let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
             to_c.extend_from_slice(&out[..w]);
         }
-        assert_eq!(s.info().unwrap().group, Some(CLASSIC));
+        // A share for X25519 only (P-256 in a FIPS build); rustls servers
+        // take P-384, the most secure group the client lists, after one
+        // HelloRetryRequest (D-164).
+        let info = s.info().unwrap();
+        assert_eq!(info.group, Some(Group::Secp384r1));
+        assert_eq!(info.kind, tls_net::HandshakeKind::FullWithHelloRetry);
         let (groups, shares) = seen.0.lock().unwrap().clone();
         assert!(
             !groups.is_empty() && !groups.contains(&X25519MLKEM768),
             "{groups:x?}"
         );
         assert!(!shares.contains(&X25519MLKEM768), "{shares:x?}");
+        assert_eq!(shares, [CLASSIC.wire()], "{shares:x?}");
         // And against a stock rustls server that prefers the hybrid.
         let mut ours = classic.connect("localhost").unwrap();
         let mut theirs = stock_server();
         run(&mut ours, &mut theirs).unwrap();
-        assert_eq!(ours.info().unwrap().group, Some(CLASSIC));
+        assert_eq!(ours.info().unwrap().group, Some(Group::Secp384r1));
     }
 
     #[test]
     fn test_post_quantum_turned_off_on_the_server() {
-        // The stock client leads with a hybrid key share only, so a server
-        // with post-quantum off asks for a classic one: one more round trip.
+        // The stock client sends a hybrid share and a P-384 one (its first
+        // classic group), so a server with post-quantum off takes P-384
+        // without a HelloRetryRequest (rustls 0.23.49, D-164).
         let srv = server(Policy::compatible().allow_post_quantum(false));
         let mut ours = srv.accept().unwrap();
         let mut theirs = stock_client(false);
         run(&mut ours, &mut theirs).unwrap();
         let info = ours.info().unwrap();
         assert_eq!(info.group, Some(Group::Secp384r1));
-        assert_eq!(info.kind, tls_net::HandshakeKind::FullWithHelloRetry);
+        assert_eq!(info.kind, tls_net::HandshakeKind::Full);
         assert_eq!(srv.stats().post_quantum_handshakes, 0);
     }
 

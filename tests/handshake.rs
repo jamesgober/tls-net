@@ -75,9 +75,11 @@ fn test_handshake_tls13_default_policies_complete() {
 #[test]
 fn test_hello_retry_request_completes_with_alpn() {
     use tls_net::{AlpnPolicy, Group};
-    let p256_only = Policy::compatible().groups(&[Group::Secp256r1]).unwrap();
+    // The client sends a share for its first post-quantum group and its
+    // first classic one (X25519, or P-256 in a FIPS build), never P-384.
+    let p384_only = Policy::compatible().groups(&[Group::Secp384r1]).unwrap();
     let server = site()
-        .policy(p256_only)
+        .policy(p384_only)
         .alpn(&[Alpn::H2])
         .alpn_policy(AlpnPolicy::Required)
         .build()
@@ -98,7 +100,7 @@ fn test_hello_retry_request_completes_with_alpn() {
             p.client.info().unwrap().kind,
             HandshakeKind::FullWithHelloRetry
         );
-        assert_eq!(si.group, Some(Group::Secp256r1));
+        assert_eq!(si.group, Some(Group::Secp384r1));
         assert_eq!(si.alpn, Some(b"h2".as_slice()));
     }
     assert_eq!(server.stats().in_progress, 0);
