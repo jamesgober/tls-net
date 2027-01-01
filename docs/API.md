@@ -1280,16 +1280,46 @@ Built once when the handshake completes, only when the peer sent a certificate (
 
 ### Exporters and channel binding
 
-P2, with the rustls 0.24 adoption (at the latest `0.9.0`): rustls 0.23's unbuffered connections expose no exporter (D-052).
+`channel_binding`: P1, `0.14.0`. `export_keying_material`: P2, with rustls 0.24.
 
 ```rust,ignore
-impl ServerSession {   // and ClientSession
-    pub fn export_keying_material(&self, out: &mut [u8], label: &[u8], context: Option<&[u8]>) -> Result<(), TlsError>;
-    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError>;
-}
+impl ServerBuilder { pub fn channel_binding(self, on: bool) -> Self; }   // off by default
+impl ClientBuilder { pub fn channel_binding(self, on: bool) -> Self; }   // off by default
+
+impl ServerSession { pub fn channel_binding(&self) -> Result<[u8; 32], TlsError>; }
+// and ClientSession, TlsStream, QuicSession
 ```
 
-`export_keying_material` is RFC 5705 / TLS 1.3 exporters. `channel_binding` is RFC 9266 `tls-exporter` (label `EXPORTER-Channel-Binding`, empty context, 32 bytes); under TLS 1.2 it needs extended master secret (always required by tls-net's policies). Both return `WrongState` before the handshake completes. Cost: one HKDF expand inside rustls.
+`channel_binding` is RFC 9266 `tls-exporter`: the TLS 1.3 exporter with label `EXPORTER-Channel-Binding`, an empty context, and 32 bytes. Both ends of one connection get the same value and every other connection a different one, so an authentication exchange run inside the connection (SCRAM, a signed challenge) can bind to it and cannot be relayed through another. It needs `channel_binding(true)` on the builder; on a server it belongs to the server's lifetime, and `ReloadHandle::publish` keeps it. Errors: `WrongState` before the handshake completes, `SessionFailed` after a failure, `ChannelBindingUnavailable` (`TLS-0049`) when it is off or the connection is TLS 1.2.
+
+rustls 0.23's unbuffered connections have no exporter, so over TCP tls-net derives this one value itself (D-163, a narrow exception to D-052). Each connection gets its own shallow copy of its rustls configuration whose key log accepts the exporter master secret and nothing else. When the handshake completes, the value comes from that secret in the two HKDF steps of RFC 8446 section 7.5, with the negotiated suite's own rustls HKDF and hash (the calls rustls's own exporter makes), and the secret is wiped. A failed or dropped session wipes whatever it holds. QUIC sessions use rustls's exporter directly. With rustls 0.24, rustls's exporter replaces the derivation behind the same calls. The values are tested byte for byte against rustls's exporter on stock rustls peers, both ways, on every TLS 1.3 suite of both providers, and in the FIPS build.
+
+Cost, off: nothing beyond 8 bytes in each session. On, per handshake: about 10 more heap allocations for both ends together (4 of them the server's) over the handshake's roughly 200, measured in `tests/alloc.rs`; one configuration copy (240 bytes on a server, 344 on a client) and a capture of about 120 bytes for each open connection. Time: estimated at 1 to 2 µs per handshake, not yet benchmarked.
+
+```rust
+# let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+# let read = |name: &str| std::fs::read(format!("{dir}{name}")).unwrap();
+use tls_net::{KeySource, TlsClient, TlsServer, TrustAnchors};
+let server = TlsServer::builder()
+    .certificate(&read("site.pem"), KeySource::Pem(&read("site.key")))?
+    .channel_binding(true)
+    .build()?;
+let client = TlsClient::builder()
+    .trust(TrustAnchors::from_pem(&read("ca.pem"))?)
+    .channel_binding(true)
+    .build()?;
+let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+let addr = listener.local_addr()?;
+let served = std::thread::spawn(move || -> Result<[u8; 32], tls_net::TlsError> {
+    let tcp = listener.accept().map_err(|_| tls_net::TlsError::Other)?.0;
+    server.accept_stream(tcp)?.channel_binding()
+});
+let tls = client.connect_stream("localhost", std::net::TcpStream::connect(addr)?)?;
+assert_eq!(tls.channel_binding()?, served.join().unwrap()?);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`export_keying_material(out, label, context)` for any label waits for rustls 0.24: it would mean keeping the exporter secret for the connection's life instead of wiping it at completion.
 
 ---
 
@@ -1944,6 +1974,7 @@ Carried by `PeerCertificateInvalid`.
 | TLS-0043 | `UncleanClose` | Unavailable | RetryIdempotent | Connection closed early |
 | TLS-0047 | `Transport { kind }` | Unavailable | RetryIdempotent | Connection failed |
 | TLS-0048 | `QuicInput { what }` | InvalidArgument | None | Secure connection failed |
+| TLS-0049 | `ChannelBindingUnavailable` | FailedPrecondition | None | Secure connection failed |
 | TLS-0044 | `KeyUsageExhausted` | Aborted | Retry | Connection closed early |
 | TLS-0045 | `StartTlsInjection` | PermissionDenied | Operator | Mail server sent unexpected data |
 | TLS-0046 | `EarlyDataRefused` | FailedPrecondition | RetryWithoutEarlyData | Secure connection failed |

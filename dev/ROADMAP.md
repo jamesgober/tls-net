@@ -137,6 +137,14 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [x] `Policy::allow_post_quantum` (D-162); the hybrid stays the default with classic fallback.
 - [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
 
+## v0.14.0 - Channel binding
+Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by default, TLS 1.3 only, equal byte for byte to rustls's own exporter on stock rustls peers both ways, with the secret wiped at completion, on failure, and on drop, and planted faults caught (D-163, T-33).
+- [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`).
+- [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI.
+- [x] A daily advisory check on a fresh lock file (`audit.yml`).
+- [ ] Time per handshake with channel binding on, benchmarked on a quiet machine (estimated at 1 to 2 µs).
+- [ ] With rustls 0.24 stable: rustls's exporter behind the same calls, the capture removed, and `export_keying_material` added (D-124).
+
 ## Measurement on CI
 The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
 - [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.

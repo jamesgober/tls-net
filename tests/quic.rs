@@ -386,6 +386,47 @@ fn test_resumption_over_quic() {
     }
 }
 
+/// RFC 9266 channel binding over QUIC comes from rustls's own exporter
+/// (D-163): the same on both ends, new for every connection, refused before
+/// completion and when not turned on.
+#[test]
+fn test_channel_binding_over_quic() {
+    let srv = server_builder().channel_binding(true).build().unwrap();
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .channel_binding(true)
+        .build()
+        .unwrap();
+    let mut values = Vec::new();
+    for kind in [HandshakeKind::Full, HandshakeKind::Resumed] {
+        let mut c = cl.connect_quic("localhost", vec![1]).unwrap();
+        let mut s = srv.accept_quic(vec![2]).unwrap();
+        assert_eq!(s.channel_binding(), Err(TlsError::WrongState));
+        assert_eq!(c.channel_binding(), Err(TlsError::WrongState));
+        handshake(&mut c, &mut s).unwrap();
+        assert_eq!(s.info().unwrap().kind, kind);
+        let v = s.channel_binding().unwrap();
+        assert_eq!(v, c.channel_binding().unwrap());
+        values.push(v);
+    }
+    assert_ne!(values[0], values[1]);
+
+    let (mut c, mut s) = (
+        client().connect_quic("localhost", vec![1]).unwrap(),
+        server().accept_quic(vec![2]).unwrap(),
+    );
+    handshake(&mut c, &mut s).unwrap();
+    assert_eq!(
+        s.channel_binding(),
+        Err(TlsError::ChannelBindingUnavailable)
+    );
+    assert_eq!(
+        c.channel_binding(),
+        Err(TlsError::ChannelBindingUnavailable)
+    );
+}
+
 #[test]
 fn test_no_alpn_refused_at_construction() {
     let e = TlsClient::builder()

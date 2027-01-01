@@ -172,3 +172,49 @@ fn test_t27_half_open_session_allocates_nothing() {
     assert_eq!(n, 0, "accept plus a one-byte step allocated");
     assert!(std::mem::size_of::<tls_net::ServerSession>() < 2048);
 }
+
+/// Channel binding's heap cost per handshake (D-163): each side's own copy
+/// of its rustls configuration, its capture, and the provider's state for
+/// the two HKDF steps; nothing when it is off. Counted, not estimated: the
+/// handshake runs with the same settings but the switch, and the counts are
+/// compared.
+#[test]
+fn test_channel_binding_allocations_per_handshake() {
+    let run = |on: bool| {
+        let server = TlsServer::builder()
+            .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
+            .unwrap()
+            .channel_binding(on)
+            .session_cache(0)
+            .tickets(tls_net::TicketMode::Off, 0)
+            .build()
+            .unwrap();
+        let client = TlsClient::builder()
+            .trust(TrustAnchors::from_pem(&data("ca.pem")).unwrap())
+            .channel_binding(on)
+            .resumption(0)
+            .build()
+            .unwrap();
+        // Warm up, then count one handshake, both sessions' whole lives.
+        let mut counts = Vec::new();
+        for _ in 0..3 {
+            let ((), n) = counting(|| {
+                let mut s = server.accept().unwrap();
+                let mut c = client.connect("localhost").unwrap();
+                let (mut se, mut ce) = (End::new(usize::MAX), End::new(usize::MAX));
+                pump(&mut s, &mut se, &mut c, &mut ce);
+                assert!(s.info().is_some() && c.info().is_some());
+                if on {
+                    assert_eq!(s.channel_binding().unwrap(), c.channel_binding().unwrap());
+                }
+            });
+            counts.push(n);
+        }
+        counts[2]
+    };
+    let (off, on) = (run(false), run(true));
+    eprintln!("allocations per handshake, both sides: off {off}, on {on}");
+    // Measured at about 10 (4 of them the server's) over about 203; the
+    // baseline moves by one or two between runs with the key shares.
+    assert!((1..=12).contains(&(on - off)), "off {off}, on {on}");
+}

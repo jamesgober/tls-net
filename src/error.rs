@@ -212,6 +212,9 @@ pub enum TlsError {
     StartTlsInjection,
     /// The server refused early data (`TLS-0046`).
     EarlyDataRefused,
+    /// No channel binding for this session: it was not turned on with
+    /// `channel_binding(true)`, or the connection is TLS 1.2 (`TLS-0049`).
+    ChannelBindingUnavailable,
     /// The output buffer is too small (`TLS-0050`).
     OutputFull {
         /// Bytes needed.
@@ -383,6 +386,7 @@ impl TlsError {
             E::EarlyDataRefused => 46,
             E::Transport { .. } => 47,
             E::QuicInput { .. } => 48,
+            E::ChannelBindingUnavailable => 49,
             E::OutputFull { .. } | E::WrongState | E::SessionFailed => 50,
         }
     }
@@ -393,7 +397,7 @@ impl TlsError {
         use ErrorCategory as C;
         match self.code() {
             0 => C::Internal,
-            1 | 3 | 4 | 12 | 17 | 20 | 21 | 35 | 36 | 46 | 50 => C::FailedPrecondition,
+            1 | 3 | 4 | 12 | 17 | 20 | 21 | 35 | 36 | 46 | 49 | 50 => C::FailedPrecondition,
             10 | 43 | 47 => C::Unavailable,
             30 | 32 => C::ResourceExhausted,
             33 | 45 => C::PermissionDenied,
@@ -553,6 +557,7 @@ impl fmt::Display for TlsError {
             E::KeyUsageExhausted => f.write_str("traffic keys reached their usage limit; reconnect"),
             E::StartTlsInjection => f.write_str("bytes arrived after the STARTTLS reply, before the handshake"),
             E::EarlyDataRefused => f.write_str("early data refused"),
+            E::ChannelBindingUnavailable => f.write_str("no channel binding: not turned on, or TLS 1.2"),
             E::OutputFull { required } => write!(f, "output buffer too small; {required} bytes needed"),
             E::WrongState => f.write_str("call not valid in the session's state"),
             E::SessionFailed => f.write_str("the session failed earlier"),
@@ -698,6 +703,7 @@ mod tests {
             TlsError::QuicInput {
                 what: "connection ID",
             },
+            TlsError::ChannelBindingUnavailable,
             TlsError::OutputFull { required: 1 },
         ];
         for e in &all {
@@ -732,6 +738,12 @@ mod tests {
         assert_eq!(quic.code(), 48);
         assert_eq!(quic.category(), ErrorCategory::InvalidArgument);
         assert_eq!(quic.action(), Action::None);
+        assert_eq!(TlsError::ChannelBindingUnavailable.code(), 49);
+        assert_eq!(
+            TlsError::ChannelBindingUnavailable.category(),
+            ErrorCategory::FailedPrecondition
+        );
+        assert_eq!(TlsError::ChannelBindingUnavailable.action(), Action::None);
         assert_eq!(TlsError::Other.category(), ErrorCategory::Internal);
         assert_eq!(
             TlsError::NoCommonGroup.category(),

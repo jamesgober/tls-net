@@ -51,7 +51,7 @@ tls-net does no I/O of its own. A driver (net-io, a `TlsStream` over a blocking 
 ## Rules the code keeps
 
 - `#![forbid(unsafe_code)]`.
-- No TLS or cryptography implemented here: rustls and its provider do both. tls-net calls a primitive directly in one place, the QUIC Retry tag (D-155).
+- No TLS or cryptography implemented here: rustls and its provider do both. tls-net calls a primitive directly in two places: the QUIC Retry tag (D-155), and the channel binding value over TCP, from a secret rustls hands out, until rustls 0.24 (D-163).
 - No rustls type in the public API, except behind `rustls-escape-hatch`, outside semver.
 - The crypto provider is chosen by feature and passed to every rustls configuration; the process-wide default is never read or installed (D-043, T-28).
 - Every byte from the network is budgeted before it is parsed or kept (T-14, T-27).
@@ -78,6 +78,7 @@ src/
   verify.rs       pinned verifiers, CRLs, client authentication
   session.rs      ServerSession and ClientSession: the step loop over rustls's unbuffered API
   stream.rs       TlsStream over any blocking Read + Write
+  binding.rs      RFC 9266 channel binding over TCP: the per-connection key-log capture
   hello.rs        the ClientHello parser (TLS records or QUIC CRYPTO data)
   fingerprint.rs  JA4, JA3; md5.rs for the JA3 label (feature ja3-md5)
   hook.rs         the hello hook
@@ -145,6 +146,10 @@ Before anything is parsed, `accept` takes a slot from the capacity gate (one ato
 ## The client
 
 A `TlsClient` holds one rustls configuration, its trust anchors (Mozilla's, the platform's, or a PEM bundle), optional CRLs, a client certificate, and the resumption store. `connect` verifies the server's name and chain; `connect_to` takes a `ServerIdentity`, which can pin the server's key, with or without the chain. Each pin set gets its own configuration, kept so a pinned connection can resume. `start_after_plaintext` refuses bytes received before the upgrade (T-5).
+
+## Channel binding
+
+With `channel_binding(true)`, a TCP session gets its own copy of the host group's rustls configuration when its hello picks one, with a key log that accepts the exporter master secret and nothing else. At completion the 32-byte RFC 9266 value is derived from it with the suite's own rustls HKDF, and the secret is wiped; a failure or a dropped session wipes it too. The copy is shallow, so certificates, the session cache, and the ticket keys stay shared and resumption works as before. A QUIC session asks rustls's exporter. With rustls 0.24 the capture goes and rustls's exporter answers the same calls (D-163).
 
 ## The net-io seam
 

@@ -49,6 +49,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod binding;
 mod certs;
 mod client;
 #[cfg(feature = "key-vault")]

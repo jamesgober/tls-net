@@ -239,6 +239,8 @@ pub(crate) struct ServerState {
     /// Why `accept_quic` is refused, if it is: checked once per snapshot.
     #[cfg(feature = "quic")]
     pub(crate) quic_refusal: Option<&'static str>,
+    /// RFC 9266 channel binding, the same in every snapshot (D-163).
+    pub(crate) channel_binding: bool,
 }
 
 /// The refusal when rustls's QUIC check fails on a policy with TLS 1.3.
@@ -322,6 +324,9 @@ struct Shared {
     obs: Arc<Observation>,
     /// Kept across reloads, so the count is the server's, not a snapshot's.
     sni_mismatches: Arc<std::sync::atomic::AtomicU64>,
+    /// Channel binding belongs to the server's lifetime: a reload cannot
+    /// turn it off under a consumer that relies on it (D-163).
+    channel_binding: bool,
 }
 
 struct Inner {
@@ -956,6 +961,7 @@ pub struct ServerBuilder {
     skew: Duration,
     observer: Option<Arc<dyn TlsObserver>>,
     sampling: u32,
+    channel_binding: bool,
     #[cfg(feature = "dangerous-keylog")]
     key_log: Option<Arc<dyn KeyLogSink>>,
 }
@@ -1023,6 +1029,7 @@ impl ServerBuilder {
             skew: Duration::from_secs(300),
             observer: None,
             sampling: 0,
+            channel_binding: false,
             #[cfg(feature = "dangerous-keylog")]
             key_log: None,
         }
@@ -1033,6 +1040,20 @@ impl ServerBuilder {
     #[cfg(feature = "dangerous-keylog")]
     pub fn dangerous_key_log(mut self, sink: Arc<dyn KeyLogSink>) -> Self {
         self.key_log = Some(sink);
+        self
+    }
+
+    /// RFC 9266 `tls-exporter` channel binding on every TLS 1.3 session:
+    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding).
+    /// Off by default. Belongs to the server's lifetime: ignored by
+    /// `ReloadHandle::publish`.
+    ///
+    /// Each TCP connection gets its own shallow copy of its rustls
+    /// configuration, whose key log takes the exporter secret and nothing
+    /// else; the secret is wiped when the handshake completes, fails, or the
+    /// session is dropped (D-163). QUIC sessions use rustls's exporter.
+    pub fn channel_binding(mut self, on: bool) -> Self {
+        self.channel_binding = on;
         self
     }
 
@@ -1348,6 +1369,7 @@ impl ServerBuilder {
             cache,
             obs,
             sni_mismatches: Arc::default(),
+            channel_binding: self.channel_binding,
         };
         let settings = self.settings();
         let state = self.state(&shared)?;
@@ -1594,6 +1616,7 @@ impl ServerBuilder {
             capacity: Arc::clone(&shared.capacity),
             #[cfg(feature = "quic")]
             quic_refusal,
+            channel_binding: shared.channel_binding,
         })
     }
 }

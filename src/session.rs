@@ -201,6 +201,11 @@ pub(crate) struct Core<C> {
     peer_closed: bool,
     pub(crate) tag: u64,
     pub(crate) started: Option<Instant>,
+    /// Channel binding is on (D-163); a server learns its capture only once
+    /// the ClientHello picked a configuration.
+    binding_on: bool,
+    /// The channel binding capture.
+    binding: Option<crate::binding::Binding>,
 }
 
 impl<C: Engine> Core<C> {
@@ -221,7 +226,19 @@ impl<C: Engine> Core<C> {
             peer_closed: false,
             tag: 0,
             started: None,
+            binding_on: false,
+            binding: None,
         }
+    }
+
+    /// Channel binding is on; the capture comes with the configuration.
+    pub(crate) fn expect_binding(&mut self) {
+        self.binding_on = true;
+    }
+
+    pub(crate) fn set_binding(&mut self, binding: crate::binding::Binding) {
+        self.binding_on = true;
+        self.binding = Some(binding);
     }
 
     pub(crate) fn set_conn(&mut self, conn: C) {
@@ -231,6 +248,9 @@ impl<C: Engine> Core<C> {
 
     pub(crate) fn fail(&mut self, e: TlsError) -> TlsError {
         self.state = SessionState::Failed;
+        if let Some(b) = &self.binding {
+            b.wipe();
+        }
         self.failure = Some(e.code());
         if let TlsError::AlertReceived { alert } = e {
             self.alert = Some(alert);
@@ -391,6 +411,9 @@ impl<C: Engine> Core<C> {
             Stop::Room => Event::Transmit,
             Stop::Complete => {
                 self.state = SessionState::Established;
+                if let (Some(b), Some(c)) = (&self.binding, &self.conn) {
+                    b.finish(c.common());
+                }
                 Event::HandshakeComplete
             }
             Stop::Data { len } => {
@@ -722,6 +745,37 @@ impl<C: Engine> Core<C> {
         self.failure
     }
 
+    /// The RFC 9266 value: only when it is on, only after the handshake
+    /// completed, only for TLS 1.3 (D-163).
+    pub(crate) fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
+        if !self.binding_on {
+            return Err(TlsError::ChannelBindingUnavailable);
+        }
+        #[cfg(test)]
+        if let (Some(b), Some(c)) = (&self.binding, &self.conn) {
+            if let Some(v) = b.early(c.common()) {
+                return Ok(v);
+            }
+        }
+        if self.state == SessionState::Failed {
+            return Err(TlsError::SessionFailed);
+        }
+        if !self.established() {
+            return Err(TlsError::WrongState);
+        }
+        self.binding
+            .as_ref()
+            .map_or(Err(TlsError::Other), crate::binding::Binding::value)
+    }
+
+    /// The capture, for the tests.
+    #[cfg(test)]
+    pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
+        self.binding
+            .as_ref()
+            .map(crate::binding::Binding::capture_for_test)
+    }
+
     pub(crate) fn alert(&self) -> Option<u8> {
         self.alert
     }
@@ -767,8 +821,12 @@ impl Drop for ServerSession {
 impl ServerSession {
     pub(crate) fn new(state: crate::sync::Shared<ServerState>, slot: CapacitySlot) -> Self {
         let max = state.limits.max_handshake_bytes;
+        let mut core = Core::new(None, SessionState::Hello, max);
+        if state.channel_binding {
+            core.expect_binding();
+        }
         ServerSession {
-            core: Core::new(None, SessionState::Hello, max),
+            core,
             state: Some(state),
             slot: Some(slot),
             sni: None,
@@ -916,6 +974,7 @@ impl ServerSession {
                         .get(slot.group)
                         .cloned()
                         .ok_or(TlsError::Other)?;
+                    let config = bind_server(&mut self.core, config, state.channel_binding);
                     match UnbufferedServerConnection::new(config) {
                         Ok(conn) => self.core.set_conn(conn),
                         Err(e) => {
@@ -949,6 +1008,7 @@ impl ServerSession {
                     }
                     self.group = first;
                     let config = state.configs.first().cloned().ok_or(TlsError::Other)?;
+                    let config = bind_server(&mut self.core, config, state.channel_binding);
                     let conn = UnbufferedServerConnection::new(config)
                         .map_err(|e| self.core.fail(error::from_rustls(&e)))?;
                     self.core.set_conn(conn);
@@ -1058,6 +1118,42 @@ impl ServerSession {
     pub fn alert(&self) -> Option<u8> {
         self.core.alert()
     }
+
+    /// The RFC 9266 `tls-exporter` channel binding: 32 bytes that are the
+    /// same on both ends of this TLS connection and different on every other,
+    /// to bind an authentication exchange inside the connection to it.
+    /// Needs `channel_binding(true)` on the builder (D-163).
+    ///
+    /// # Errors
+    ///
+    /// `WrongState` before the handshake completes; `SessionFailed` after a
+    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on,
+    /// or the connection is TLS 1.2.
+    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
+        self.core.channel_binding()
+    }
+
+    /// The capture, for the tests.
+    #[cfg(test)]
+    pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
+        self.core.capture()
+    }
+}
+
+/// With channel binding on, this connection's own copy of the configuration,
+/// and its capture in the session (D-163). A free function, so the hello
+/// path can call it while it borrows the snapshot.
+fn bind_server(
+    core: &mut Core<UnbufferedServerConnection>,
+    config: std::sync::Arc<rustls::ServerConfig>,
+    on: bool,
+) -> std::sync::Arc<rustls::ServerConfig> {
+    if !on {
+        return config;
+    }
+    let (config, binding) = crate::binding::Binding::server(&config);
+    core.set_binding(binding);
+    config
 }
 
 /// Gives back the handshake slot, if the session still holds one. A free
@@ -1109,13 +1205,18 @@ impl ClientSession {
         server_name: Box<str>,
         limits: &crate::limits::HandshakeLimits,
         obs: std::sync::Arc<Observation>,
+        binding: Option<crate::binding::Binding>,
     ) -> Self {
+        let mut core = Core::new(
+            Some(conn),
+            SessionState::Handshake,
+            limits.max_handshake_bytes,
+        );
+        if let Some(b) = binding {
+            core.set_binding(b);
+        }
         ClientSession {
-            core: Core::new(
-                Some(conn),
-                SessionState::Handshake,
-                limits.max_handshake_bytes,
-            ),
+            core,
             server_name,
             max_chain_len: usize::from(limits.max_peer_chain_len),
             max_cert_bytes: limits.max_peer_cert_bytes as usize,
@@ -1235,6 +1336,26 @@ impl ClientSession {
     #[must_use]
     pub fn alert(&self) -> Option<u8> {
         self.core.alert()
+    }
+
+    /// The RFC 9266 `tls-exporter` channel binding: 32 bytes that are the
+    /// same on both ends of this TLS connection and different on every other,
+    /// to bind an authentication exchange inside the connection to it.
+    /// Needs `channel_binding(true)` on the builder (D-163).
+    ///
+    /// # Errors
+    ///
+    /// `WrongState` before the handshake completes; `SessionFailed` after a
+    /// failure; `ChannelBindingUnavailable` (`TLS-0049`) when it is not on,
+    /// or the connection is TLS 1.2.
+    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
+        self.core.channel_binding()
+    }
+
+    /// The capture, for the tests.
+    #[cfg(test)]
+    pub(crate) fn capture(&self) -> Option<std::sync::Arc<crate::binding::Capture>> {
+        self.core.capture()
     }
 }
 
