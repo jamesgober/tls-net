@@ -11,6 +11,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- A daily CI job (`audit.yml`, also started by hand) runs `cargo audit` and
+  `cargo deny check advisories` on a freshly generated lock file.
+
 ---
 
 ## [0.13.0] - 2026-12-04
