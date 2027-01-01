@@ -79,6 +79,7 @@ src/
   session.rs      ServerSession and ClientSession: the step loop over rustls's unbuffered API
   stream.rs       TlsStream over any blocking Read + Write
   hello.rs        the ClientHello parser (TLS records or QUIC CRYPTO data)
+  kx.rs           the server's key exchange group choice and the one-group copies
   fingerprint.rs  JA4, JA3; md5.rs for the JA3 label (feature ja3-md5)
   hook.rs         the hello hook
   tickets.rs      the ticket key ring (ephemeral, ratchet, derived) and sealed hand-off
@@ -103,7 +104,8 @@ driver reads bytes -> ServerSession::step(input, output)
         -> fingerprints (only the kinds enabled)
         -> hello hook -> Refuse -> Err(Refused), no alert
         -> normalised SNI -> host group       unknown name: unrecognized_name, or the default certificate
-        -> the group's rustls ServerConfig -> rustls UnbufferedServerConnection
+        -> the group's rustls ServerConfig, or its copy with the one key exchange
+           group chosen from the hello (TLS 1.3, D-165) -> UnbufferedServerConnection
   state Handshake / Established:
     loop over rustls's states, encoding records into output and handing out plaintext
   at completion:

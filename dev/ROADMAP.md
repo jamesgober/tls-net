@@ -137,6 +137,12 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [x] `Policy::allow_post_quantum` (D-162); the hybrid stays the default with classic fallback.
 - [x] Interop with a stock rustls client and server, both ways, with and without post-quantum; a ring build negotiates classic groups (`tests/post_quantum.rs`).
 
+## v0.13.1 - Key exchange after rustls 0.23.49
+- [x] rustls 0.23.49 as the minimum; the client's key shares (D-164).
+- [x] The server's group choice for TLS 1.3, over TCP and QUIC (D-165), with planted faults for each rule and condition.
+- [x] Interop with stock rustls servers (X25519 only, P-384 first) and OpenSSL-like and Go-like clients (`tests/key_exchange.rs`).
+- [ ] Measure the copies' memory and build time and the choice's per-hello cost on a quiet machine; replace the estimates in D-164 and D-165.
+
 ## Measurement on CI
 The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
 - [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.

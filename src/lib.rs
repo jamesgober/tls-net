@@ -60,6 +60,7 @@ mod fingerprint;
 mod hello;
 mod hook;
 mod identity;
+mod kx;
 mod limits;
 #[cfg(feature = "ja3-md5")]
 mod md5;

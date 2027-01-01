@@ -853,6 +853,10 @@ impl ServerSession {
         if self.core.has_held() {
             return self.core.take_held(input);
         }
+        #[cfg(test)]
+        if let Some(p) = self.choose_again(input) {
+            return Ok(p);
+        }
         if self.core.state == SessionState::Hello {
             let Some(state) = self.state.as_ref() else {
                 return Err(self.core.fail(TlsError::Other));
@@ -911,11 +915,7 @@ impl ServerSession {
                         return self.core.refuse_no_alpn(output);
                     }
                     self.core.set_max_handshake_bytes(group.max_handshake_bytes);
-                    let config = state
-                        .configs
-                        .get(slot.group)
-                        .cloned()
-                        .ok_or(TlsError::Other)?;
+                    let config = state.config_for(slot.group, &view)?;
                     match UnbufferedServerConnection::new(config) {
                         Ok(conn) => self.core.set_conn(conn),
                         Err(e) => {
@@ -968,6 +968,35 @@ impl ServerSession {
             _ => {}
         }
         result
+    }
+
+    /// The planted fault `ChooseAgain` (D-165): after a retry, the second
+    /// hello is taken for a first one and a configuration chosen for it.
+    #[cfg(test)]
+    fn choose_again<'i>(&mut self, input: &[u8]) -> Option<Progress<'i>> {
+        use crate::kx::{Fault, fault};
+        let retried = self.core.conn.as_ref().is_some_and(|c| {
+            c.common().is_handshaking()
+                && c.common().handshake_kind()
+                    == Some(rustls::HandshakeKind::FullWithHelloRetryRequest)
+        });
+        if !fault::on(Fault::ChooseAgain) || self.core.state != SessionState::Handshake || !retried
+        {
+            return None;
+        }
+        // The client's compatibility change_cipher_spec before its second hello.
+        if input.starts_with(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]) {
+            return Some(Progress {
+                consumed: 6,
+                written: 0,
+                event: Event::NeedInput,
+            });
+        }
+        if input.first() == Some(&0x16) {
+            self.core.conn = None;
+            self.core.state = SessionState::Hello;
+        }
+        None
     }
 
     /// At completion: the group's rules again, then the client certificate's

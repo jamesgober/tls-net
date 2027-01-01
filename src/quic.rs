@@ -410,11 +410,7 @@ impl QuicSession {
         if self.received > self.max_received {
             return Err(TlsError::HandshakeTooLarge);
         }
-        let config = state
-            .configs
-            .get(slot.group)
-            .cloned()
-            .ok_or(TlsError::Other)?;
+        let config = state.config_for(slot.group, &view)?;
         let params = part.params.take().unwrap_or_default();
         let conn = rq::ServerConnection::new(config, rq::Version::V1, params)
             .map_err(|e| error::from_rustls(&e))?;
