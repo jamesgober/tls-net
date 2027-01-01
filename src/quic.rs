@@ -623,8 +623,8 @@ impl QuicSession {
 
     /// The RFC 9266 `tls-exporter` channel binding, as
     /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding):
-    /// from rustls's own exporter, which QUIC connections have. The same
-    /// rules for its use hold.
+    /// from rustls's own exporter, which QUIC connections have. Sign or
+    /// MAC it, once per connection; every error is a failed login.
     ///
     /// # Errors
     ///

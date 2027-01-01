@@ -157,7 +157,8 @@ impl<S: Read + Write> TlsStream<S> {
 
     /// The RFC 9266 channel binding, as
     /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding),
-    /// which says how to use it.
+    /// which says how to use it. Sign or MAC it, once per connection; every
+    /// error is a failed login.
     ///
     /// # Errors
     ///

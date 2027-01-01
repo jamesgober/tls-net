@@ -1171,7 +1171,9 @@ impl ServerSession {
     ///
     /// Code that relies on it allows TLS 1.3 only (`Policy::modern()`) and
     /// takes every error here as a failed login, never as a reason to go on
-    /// without the binding. `docs/API.md` has an example.
+    /// without the binding. [`docs/API.md`][api] has an example.
+    ///
+    /// [api]: https://github.com/jamesgober/tls-net/blob/main/docs/API.md#exporters-and-channel-binding
     ///
     /// # Errors
     ///
@@ -1420,7 +1422,9 @@ impl ClientSession {
     ///
     /// Code that relies on it allows TLS 1.3 only (`Policy::modern()`) and
     /// takes every error here as a failed login, never as a reason to go on
-    /// without the binding. `docs/API.md` has an example.
+    /// without the binding. [`docs/API.md`][api] has an example.
+    ///
+    /// [api]: https://github.com/jamesgober/tls-net/blob/main/docs/API.md#exporters-and-channel-binding
     ///
     /// # Errors
     ///
