@@ -519,8 +519,18 @@ impl Policy {
         Ok(self)
     }
 
-    /// The allowed key exchange groups. The client's order decides which one
-    /// is used (rustls picks the first of the client's groups the server allows).
+    /// The allowed key exchange groups, in order of preference.
+    ///
+    /// A client offers them in this order and sends key shares for its
+    /// first post-quantum group and that hybrid's classic half, or, without
+    /// a post-quantum group, for the first group and P-384 (D-164).
+    ///
+    /// A server on TLS 1.3 takes a post-quantum group whenever both sides
+    /// list one, asking the client to retry if it sent no share for it;
+    /// otherwise the first group in this order that the client sent a share
+    /// for; otherwise the group rustls ranks first (post-quantum, then
+    /// P-384, then X25519 and P-256), with a retry (D-165). On TLS 1.2 the
+    /// server takes the group rustls ranks first.
     ///
     /// # Errors
     ///

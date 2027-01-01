@@ -3,7 +3,7 @@
 # =============================================================================
 [package]
 name    = "tls-net"
-version = "0.13.0"
+version = "0.13.1"
 
 # Minimum Supported Rust Version (MSRV)
 rust-version = "1.85"
@@ -88,7 +88,7 @@ quic = []
 # The TLS implementation: the one accepted third-party runtime dependency
 # (decision D-001). Default features off: no `log`, no compression, no
 # process-default provider.
-rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 
 # rustls's own providers, already in the tree with them: `prebuilt-nasm`
 # reaches aws-lc-rs through this, and the QUIC Retry tag is one AEAD seal
