@@ -155,6 +155,18 @@ impl<S: Read + Write> TlsStream<S> {
         side!(&self.side, s => s.info())
     }
 
+    /// The RFC 9266 channel binding, as
+    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding),
+    /// which says how to use it. Sign or MAC it, once per connection; every
+    /// error is a failed login.
+    ///
+    /// # Errors
+    ///
+    /// As `ServerSession::channel_binding`.
+    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
+        side!(&self.side, s => s.channel_binding())
+    }
+
     /// Sends `close_notify`, so the peer's read ends cleanly. Does not wait
     /// for the peer's; reading after this still works until it arrives.
     /// Closing twice does nothing.

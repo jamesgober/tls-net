@@ -18,7 +18,7 @@
 </div>
 <br>
 
-Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.13.1`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`. Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
+Every public item in `tls-net`: signature, behaviour, errors, cost, and examples. **Status: `0.14.0`.** Each item shows the version that shipped it and its grade (P0 required, P1 expected, P2 high value, P3 after 1.0). 0.10.0 simplified the API (the simplicity audit in [`STABILITY-1.0.md`](./STABILITY-1.0.md)): `TlsStream` is new, and some names changed ([`MIGRATION-0.10.md`](./MIGRATION-0.10.md)). 0.11.0 adds [QUIC](#quic) behind feature `quic`; 0.14.0 adds [channel binding](#exporters-and-channel-binding). Every example is compiled as a doctest with the default features; those that need a network or files outside the repository are compiled but not run. Design and reasons: [`../dev/PLAN.md`](../dev/PLAN.md).
 
 <sub>Copyright &copy; 2026 <strong>James Gober</strong>.</sub>
 
@@ -1280,16 +1280,103 @@ Built once when the handshake completes, only when the peer sent a certificate (
 
 ### Exporters and channel binding
 
-P2, with the rustls 0.24 adoption (at the latest `0.9.0`): rustls 0.23's unbuffered connections expose no exporter (D-052).
+`channel_binding`: P1, `0.14.0`. `export_keying_material`: P2, with rustls 0.24.
 
 ```rust,ignore
-impl ServerSession {   // and ClientSession
-    pub fn export_keying_material(&self, out: &mut [u8], label: &[u8], context: Option<&[u8]>) -> Result<(), TlsError>;
-    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError>;
+impl ServerBuilder { pub fn channel_binding(self, on: bool) -> Self; }   // off by default
+impl ClientBuilder { pub fn channel_binding(self, on: bool) -> Self; }   // off by default
+
+impl ServerSession { pub fn channel_binding(&self) -> Result<[u8; 32], TlsError>; }
+// and ClientSession, TlsStream, QuicSession
+```
+
+`channel_binding` is RFC 9266 `tls-exporter`, and always that one: the TLS 1.3 exporter with label `EXPORTER-Channel-Binding`, an empty context, and 32 bytes. Both ends of one connection get the same value and every other connection a different one, so an authentication exchange inside the connection that signs or MACs the value cannot be relayed through another. It needs `channel_binding(true)` on the builder; on a server it belongs to the server's lifetime, and `ReloadHandle::publish` keeps it.
+
+Errors: `WrongState` before the handshake completes, `SessionFailed` after a failure, and `ChannelBindingUnavailable` (`TLS-0049`) with the reason: `BindingUnavailable::Off` when the switch is not set (whatever the session's state), `BindingUnavailable::Tls12` when the connection is TLS 1.2.
+
+**How to use it**
+
+- Put the value inside what the peer signs or MACs: a signed login message, SCRAM's `c=` field (type name `tls-exporter`). Sending it next to a password or a token and comparing it proves nothing: whoever sits between the two ends knows both values and can swap them. A bearer token is not protected by it.
+- Each end takes the value from its own session, never from the other end.
+- The value is not secret, and not a key.
+- Use it for one authentication on one connection (RFC 9266, section 4.1).
+- Verify the MAC or the signature in constant time; signature and MAC libraries do this in their own `verify`.
+- Allow TLS 1.3 only, with `Policy::modern()` on both ends. The defaults, `Policy::compatible()` and `Policy::client_default()`, also take TLS 1.2. Someone who holds a certificate the client accepts can negotiate TLS 1.2 with both ends, and then neither has a value.
+- Treat every error as a failed login, never as "go on without it". The reason inside `ChannelBindingUnavailable` is for the log.
+- It does not say who the peer is. That comes from the certificate (`info().peer_verified`) or from the exchange it is bound to.
+- A proxy that terminates TLS makes the two ends differ, so the login fails there, as it should.
+- A net-io server can turn it on but has no way to read the value: net-io owns the session, and its `TlsInfo` has no field for it. Leave it off there.
+
+A login message signed over the value (Ed25519 from `aws-lc-rs` here; any signature or MAC does):
+
+```rust
+# let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+# let read = |name: &str| std::fs::read(format!("{dir}{name}")).unwrap();
+use std::io::{Read, Write};
+use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use tls_net::{KeySource, Policy, TlsClient, TlsServer, TrustAnchors};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+// What the client signs: a fixed prefix, the binding, the user.
+fn login_message(binding: &[u8; 32], user: &str) -> Vec<u8> {
+    [b"example login v1\0".as_slice(), binding, user.as_bytes()].concat()
+}
+
+let server = TlsServer::builder()
+    .certificate(&read("site.pem"), KeySource::Pem(&read("site.key")))?
+    .policy(Policy::modern())
+    .channel_binding(true)
+    .build()?;
+let client = TlsClient::builder()
+    .trust(TrustAnchors::from_pem(&read("ca.pem"))?)
+    .policy(Policy::modern())
+    .channel_binding(true)
+    .build()?;
+
+// The server knows the user's public key from an earlier registration.
+let key = Ed25519KeyPair::generate()?;
+let registered = UnparsedPublicKey::new(&ED25519, key.public_key().as_ref().to_vec());
+
+let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+let addr = listener.local_addr()?;
+let login = std::thread::spawn(move || -> Result<(), Error> {
+    let mut tls = server.accept_stream(listener.accept()?.0)?;
+    let mut signature = [0u8; 64];
+    tls.read_exact(&mut signature)?;
+    // The server's own value; an error here ends the login.
+    let binding = tls.channel_binding()?;
+    registered.verify(&login_message(&binding, "alice"), &signature)?;
+    Ok(())
+});
+
+let mut tls = client.connect_stream("localhost", std::net::TcpStream::connect(addr)?)?;
+let binding = tls.channel_binding()?;
+// Only the signature is sent. The binding stays here.
+tls.write_all(key.sign(&login_message(&binding, "alice")).as_ref())?;
+login.join().unwrap()?;
+# Ok::<(), Error>(())
+```
+
+Two ways to get it wrong:
+
+```rust,ignore
+// WRONG: the token is not tied to the value. Someone in the middle takes the
+// token and puts the value of their own connection to the server next to it.
+if sent_binding == tls.channel_binding()? && token_is_valid(&token) { log_in() }
+
+// WRONG: no value, so no binding. Forcing TLS 1.2 is enough to get here.
+match tls.channel_binding() {
+    Ok(binding) => verify_bound(&binding, &signature)?,
+    Err(_) => verify_unbound(&signature)?,
 }
 ```
 
-`export_keying_material` is RFC 5705 / TLS 1.3 exporters. `channel_binding` is RFC 9266 `tls-exporter` (label `EXPORTER-Channel-Binding`, empty context, 32 bytes); under TLS 1.2 it needs extended master secret (always required by tls-net's policies). Both return `WrongState` before the handshake completes. Cost: one HKDF expand inside rustls.
+**How it is made.** rustls 0.23's unbuffered connections have no exporter, so over TCP tls-net derives this one value itself (D-163, a narrow exception to D-052). Each connection gets its own copy of its rustls configuration whose key log accepts the exporter master secret and nothing else. The copy shares the certificates, the session cache, and the ticket keys, and has its own ALPN list. When the handshake completes, the value comes from that secret in the two HKDF steps of RFC 8446 section 7.5, with the negotiated suite's own rustls HKDF and hash (the calls rustls's own exporter makes), and tls-net's copy of the secret is wiped. A failed or dropped session wipes whatever it holds. rustls keeps its own copy of the secret for the life of the connection, as it always does, with the switch on or off. QUIC sessions use rustls's exporter directly. With rustls 0.24, rustls's exporter replaces the derivation behind the same calls. The values are tested byte for byte against rustls's exporter on stock rustls peers, both ways, on every TLS 1.3 suite of both providers and in the FIPS build, against Go's `crypto/tls` both ways, and against fixed vectors.
+
+**Cost.** Off: nothing beyond 8 bytes in each session. On, per handshake and side: two heap allocations of tls-net's own (three on Apple systems), plus one and one per protocol when ALPN is set (so three more with `h2` and `http/1.1`), plus what the provider makes for the two HKDF steps (5 with aws-lc-rs 1.20.0, 2 with ring 0.17.14), held exactly by `tests/alloc.rs`. In memory, a capture of about 120 bytes for each open connection, and a configuration copy (344 bytes on a client, 240 on a server, and the ALPN list). A client keeps its copy while the connection is open; rustls drops a server's when the handshake completes. In time, off costs nothing measurable, and on costs about 7 µs per handshake for both ends together, reading the value included: about 1% of a default (X25519MLKEM768) handshake, and 1.1 to 1.2% of an X25519 or a resumed one (medians of about 5,000 to 6,500 handshakes in each of three runs, on and off in turn, both ends in memory on one thread; AMD Ryzen 9 9950X3D, Windows 11, aws-lc-rs 1.20.0).
+
+`export_keying_material(out, label, context)` for any label waits for rustls 0.24, whose unbuffered connections have it. Until then tls-net would have to keep a second copy of the exporter secret for the life of every connection.
 
 ---
 
@@ -1892,6 +1979,12 @@ pub enum ErrorCategory {
 pub enum Action { None, FixConfig, Retry, RetryIdempotent, RetryWithoutEarlyData, Operator }
 ```
 
+```rust,ignore
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BindingUnavailable { Off, Tls12 }   // inside ChannelBindingUnavailable, 0.14.0
+```
+
 `category()` gives the retry rule of the error suite (for example `ResourceExhausted` may be retried later, `InvalidArgument` never). When the error-suite definitions crate is published, a minor release implements its trait as well.
 
 ### `CertificateProblem`
@@ -1944,6 +2037,7 @@ Carried by `PeerCertificateInvalid`.
 | TLS-0043 | `UncleanClose` | Unavailable | RetryIdempotent | Connection closed early |
 | TLS-0047 | `Transport { kind }` | Unavailable | RetryIdempotent | Connection failed |
 | TLS-0048 | `QuicInput { what }` | InvalidArgument | None | Secure connection failed |
+| TLS-0049 | `ChannelBindingUnavailable(BindingUnavailable)` | FailedPrecondition | None | Secure connection failed |
 | TLS-0044 | `KeyUsageExhausted` | Aborted | Retry | Connection closed early |
 | TLS-0045 | `StartTlsInjection` | PermissionDenied | Operator | Mail server sent unexpected data |
 | TLS-0046 | `EarlyDataRefused` | FailedPrecondition | RetryWithoutEarlyData | Secure connection failed |

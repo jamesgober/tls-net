@@ -212,6 +212,10 @@ pub enum TlsError {
     StartTlsInjection,
     /// The server refused early data (`TLS-0046`).
     EarlyDataRefused,
+    /// No channel binding for this session (`TLS-0049`): it was not turned
+    /// on, or the connection is TLS 1.2. To code that relies on the value
+    /// both mean a failed login, never one without the binding.
+    ChannelBindingUnavailable(BindingUnavailable),
     /// The output buffer is too small (`TLS-0050`).
     OutputFull {
         /// Bytes needed.
@@ -323,6 +327,27 @@ pub enum RefuseReason {
     Other(&'static str),
 }
 
+/// Why a session has no channel binding.
+///
+/// It tells a configuration mistake from a peer that negotiated TLS 1.2. It
+/// is for logs: neither case is a reason to authenticate without the binding.
+///
+/// ```
+/// use tls_net::{BindingUnavailable, TlsError};
+/// let e = TlsError::ChannelBindingUnavailable(BindingUnavailable::Tls12);
+/// assert_eq!(e.code(), 49);
+/// assert_eq!(e.to_string(), "TLS-0049: no channel binding: the connection is TLS 1.2");
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BindingUnavailable {
+    /// `channel_binding(true)` was not set on the builder. Reported at any
+    /// time, before the handshake completes and after a failure too.
+    Off,
+    /// The connection is TLS 1.2, which has no `tls-exporter` here.
+    Tls12,
+}
+
 impl TlsError {
     /// The stable code, shown as `TLS-nnnn`.
     ///
@@ -383,6 +408,7 @@ impl TlsError {
             E::EarlyDataRefused => 46,
             E::Transport { .. } => 47,
             E::QuicInput { .. } => 48,
+            E::ChannelBindingUnavailable(_) => 49,
             E::OutputFull { .. } | E::WrongState | E::SessionFailed => 50,
         }
     }
@@ -393,7 +419,7 @@ impl TlsError {
         use ErrorCategory as C;
         match self.code() {
             0 => C::Internal,
-            1 | 3 | 4 | 12 | 17 | 20 | 21 | 35 | 36 | 46 | 50 => C::FailedPrecondition,
+            1 | 3 | 4 | 12 | 17 | 20 | 21 | 35 | 36 | 46 | 49 | 50 => C::FailedPrecondition,
             10 | 43 | 47 => C::Unavailable,
             30 | 32 => C::ResourceExhausted,
             33 | 45 => C::PermissionDenied,
@@ -553,6 +579,8 @@ impl fmt::Display for TlsError {
             E::KeyUsageExhausted => f.write_str("traffic keys reached their usage limit; reconnect"),
             E::StartTlsInjection => f.write_str("bytes arrived after the STARTTLS reply, before the handshake"),
             E::EarlyDataRefused => f.write_str("early data refused"),
+            E::ChannelBindingUnavailable(BindingUnavailable::Off) => f.write_str("no channel binding: not turned on"),
+            E::ChannelBindingUnavailable(BindingUnavailable::Tls12) => f.write_str("no channel binding: the connection is TLS 1.2"),
             E::OutputFull { required } => write!(f, "output buffer too small; {required} bytes needed"),
             E::WrongState => f.write_str("call not valid in the session's state"),
             E::SessionFailed => f.write_str("the session failed earlier"),
@@ -698,6 +726,8 @@ mod tests {
             TlsError::QuicInput {
                 what: "connection ID",
             },
+            TlsError::ChannelBindingUnavailable(BindingUnavailable::Off),
+            TlsError::ChannelBindingUnavailable(BindingUnavailable::Tls12),
             TlsError::OutputFull { required: 1 },
         ];
         for e in &all {
@@ -732,6 +762,12 @@ mod tests {
         assert_eq!(quic.code(), 48);
         assert_eq!(quic.category(), ErrorCategory::InvalidArgument);
         assert_eq!(quic.action(), Action::None);
+        for why in [BindingUnavailable::Off, BindingUnavailable::Tls12] {
+            let e = TlsError::ChannelBindingUnavailable(why);
+            assert_eq!(e.code(), 49);
+            assert_eq!(e.category(), ErrorCategory::FailedPrecondition);
+            assert_eq!(e.action(), Action::None);
+        }
         assert_eq!(TlsError::Other.category(), ErrorCategory::Internal);
         assert_eq!(
             TlsError::NoCommonGroup.category(),

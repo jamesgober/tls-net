@@ -176,6 +176,8 @@ pub struct QuicSession {
     reported: bool,
     /// Built on first use from the peer's certificate (D-104).
     peer: OnceCell<Option<Box<PeerIdentity>>>,
+    /// RFC 9266 channel binding is on (D-163).
+    binding: bool,
 }
 
 impl fmt::Debug for QuicSession {
@@ -202,6 +204,7 @@ impl QuicSession {
     ) -> Self {
         let max = state.limits.max_handshake_bytes as usize;
         let obs = Arc::clone(&state.obs);
+        let binding = state.channel_binding;
         QuicSession {
             conn: None,
             role: Role::Server(Box::new(ServerPart {
@@ -224,6 +227,7 @@ impl QuicSession {
             obs,
             reported: false,
             peer: OnceCell::new(),
+            binding,
         }
     }
 
@@ -234,6 +238,7 @@ impl QuicSession {
         params: Vec<u8>,
         limits: &crate::limits::HandshakeLimits,
         obs: Arc<Observation>,
+        binding: bool,
     ) -> Result<Self, TlsError> {
         let conn = rq::ClientConnection::new(config, rq::Version::V1, name, params)
             .map_err(|e| error::from_rustls(&e))?;
@@ -254,6 +259,7 @@ impl QuicSession {
             obs,
             reported: false,
             peer: OnceCell::new(),
+            binding,
         })
     }
 
@@ -613,6 +619,35 @@ impl QuicSession {
     #[must_use]
     pub fn error_code(&self) -> Option<u16> {
         self.failure
+    }
+
+    /// The RFC 9266 `tls-exporter` channel binding, as
+    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding):
+    /// from rustls's own exporter, which QUIC connections have. Sign or
+    /// MAC it, once per connection; every error is a failed login.
+    ///
+    /// # Errors
+    ///
+    /// `WrongState` before the handshake completes; `SessionFailed` after a
+    /// failure; `ChannelBindingUnavailable(Off)` (`TLS-0049`) when it is not
+    /// on. QUIC is always TLS 1.3.
+    pub fn channel_binding(&self) -> Result<[u8; 32], TlsError> {
+        if !self.binding {
+            return Err(TlsError::ChannelBindingUnavailable(
+                crate::error::BindingUnavailable::Off,
+            ));
+        }
+        if self.state == SessionState::Failed {
+            return Err(TlsError::SessionFailed);
+        }
+        let conn = match &self.conn {
+            Some(c) if self.state == SessionState::Established => c,
+            _ => return Err(TlsError::WrongState),
+        };
+        let mut out = [0u8; 32];
+        conn.export_keying_material(&mut out, crate::binding::LABEL, None)
+            .map_err(|_| TlsError::Other)?;
+        Ok(out)
     }
 }
 

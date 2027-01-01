@@ -49,6 +49,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod binding;
 mod certs;
 mod client;
 #[cfg(feature = "key-vault")]
@@ -235,7 +236,9 @@ pub use client::{
 };
 #[cfg(feature = "key-vault")]
 pub use custody::KeyCustody;
-pub use error::{Action, CertificateProblem, ErrorCategory, RefuseReason, TlsError};
+pub use error::{
+    Action, BindingUnavailable, CertificateProblem, ErrorCategory, RefuseReason, TlsError,
+};
 pub use expiry::{CertificateInfo, ExpiryReport, ExpiryState, KeyType};
 #[cfg(feature = "ja3-md5")]
 pub use fingerprint::ja3_md5;

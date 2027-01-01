@@ -1,6 +1,6 @@
 //! Interoperability with Go's crypto/tls, both ways: a Go client against a
 //! tls-net server and a tls-net client against a Go server, over TLS 1.3 and
-//! 1.2, with ALPN, resumption, and mutual TLS. Opt-in (`TLS_NET_GO=1`),
+//! 1.2, with ALPN, resumption, mutual TLS, and channel binding. Opt-in (`TLS_NET_GO=1`),
 //! because it builds `tests/interop/go` with the `go` tool; CI runs it on
 //! Linux.
 
@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use common::{TcpClient, data, spawn_https};
 use tls_net::{
-    Alpn, ClientAuth, Event, KeySource, Policy, TlsClient, TlsServer, TrustAnchors, Version,
+    Alpn, CipherSuite, ClientAuth, Event, KeySource, Policy, ServerSession, TlsClient, TlsServer,
+    TrustAnchors, Version,
 };
 
 fn enabled() -> bool {
@@ -172,50 +173,131 @@ fn test_go_client_alpn_and_resumption() {
     );
 }
 
-/// Accepts one connection, completes the handshake, and answers with the
-/// client certificate's first DNS name as tls-net saw it.
-fn serve_peer_name(server: TlsServer) -> SocketAddr {
+/// Answers every connection with what `reply` reads from its session, once
+/// the request is in.
+fn serve(server: TlsServer, reply: fn(&ServerSession) -> String) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        sock.set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut session = server.accept().unwrap();
-        let (mut inbuf, mut filled, mut out) = (vec![0u8; 64 * 1024], 0, vec![0u8; 64 * 1024]);
-        let mut request = Vec::new();
-        loop {
-            let Ok(p) = session.step(&mut inbuf[..filled], &mut out) else {
-                return;
-            };
-            let (consumed, written) = (p.consumed, p.written);
-            let need = matches!(p.event, Event::NeedInput);
-            if let Event::Data(d) = p.event {
-                request.extend_from_slice(d);
-            }
-            sock.write_all(&out[..written]).unwrap();
-            inbuf.copy_within(consumed..filled, 0);
-            filled -= consumed;
-            if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let name = session
-                    .info()
-                    .and_then(|i| i.peer.as_ref().and_then(|p| p.dns_names.first().cloned()))
-                    .unwrap_or_else(|| "none".to_owned());
-                let n = session.encrypt(name.as_bytes(), &mut out).unwrap();
-                sock.write_all(&out[..n]).unwrap();
-                let n = session.close(&mut out).unwrap();
-                sock.write_all(&out[..n]).unwrap();
-                return;
-            }
-            if need && consumed == 0 && written == 0 {
-                match sock.read(&mut inbuf[filled..]) {
-                    Ok(0) | Err(_) => return,
-                    Ok(k) => filled += k,
-                }
-            }
+        for sock in listener.incoming() {
+            answer(sock.unwrap(), server.accept().unwrap(), reply);
         }
     });
     addr
+}
+
+fn answer(mut sock: TcpStream, mut session: ServerSession, reply: fn(&ServerSession) -> String) {
+    sock.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (mut inbuf, mut filled, mut out) = (vec![0u8; 64 * 1024], 0, vec![0u8; 64 * 1024]);
+    let mut request = Vec::new();
+    loop {
+        let Ok(p) = session.step(&mut inbuf[..filled], &mut out) else {
+            return;
+        };
+        let (consumed, written) = (p.consumed, p.written);
+        let need = matches!(p.event, Event::NeedInput);
+        if let Event::Data(d) = p.event {
+            request.extend_from_slice(d);
+        }
+        sock.write_all(&out[..written]).unwrap();
+        inbuf.copy_within(consumed..filled, 0);
+        filled -= consumed;
+        if request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let reply = reply(&session);
+            let n = session.encrypt(reply.as_bytes(), &mut out).unwrap();
+            sock.write_all(&out[..n]).unwrap();
+            let n = session.close(&mut out).unwrap();
+            sock.write_all(&out[..n]).unwrap();
+            return;
+        }
+        if need && consumed == 0 && written == 0 {
+            match sock.read(&mut inbuf[filled..]) {
+                Ok(0) | Err(_) => return,
+                Ok(k) => filled += k,
+            }
+        }
+    }
+}
+
+/// The client certificate's first DNS name as tls-net saw it.
+fn peer_name(session: &ServerSession) -> String {
+    session
+        .info()
+        .and_then(|i| i.peer.as_ref().and_then(|p| p.dns_names.first().cloned()))
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// The TLS 1.3 suites, for both hashes.
+const TLS13_SUITES: [CipherSuite; 3] = [
+    CipherSuite::Tls13Aes128GcmSha256,
+    CipherSuite::Tls13Aes256GcmSha384,
+    CipherSuite::Tls13ChaCha20Poly1305Sha256,
+];
+
+/// RFC 9266 channel binding against Go's key schedule (D-163): what tls-net's
+/// server derives is what the Go client exports, full and resumed.
+#[test]
+fn test_go_client_channel_binding_matches() {
+    if !enabled() {
+        return;
+    }
+    for suite in TLS13_SUITES {
+        let server = site(Policy::modern().cipher_suites(&[suite]).unwrap())
+            .channel_binding(true)
+            .build()
+            .unwrap();
+        let addr = serve(server, |s| hex(&s.channel_binding().unwrap()));
+        let lines = go_client(addr, &["-conns", "2"]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("resumed=true"), "{lines:?}");
+        let values: Vec<&str> = lines
+            .iter()
+            .map(|l| {
+                let (_, rest) = l.split_once("binding=").unwrap();
+                let (go, ours) = rest.split_once(" reply=").unwrap();
+                assert_eq!(go.len(), 64, "{l}");
+                assert_eq!(go, ours, "{suite:?}");
+                go
+            })
+            .collect();
+        assert_ne!(values[0], values[1]);
+    }
+}
+
+/// The same with tls-net as the client.
+#[test]
+fn test_go_server_channel_binding_matches() {
+    if !enabled() {
+        return;
+    }
+    let go = GoServer::start(&[]);
+    for suite in TLS13_SUITES {
+        let client = TlsClient::builder()
+            .trust(trust())
+            .policy(Policy::modern().cipher_suites(&[suite]).unwrap())
+            .channel_binding(true)
+            .build()
+            .unwrap();
+        let sock = TcpStream::connect(go.addr).unwrap();
+        let mut c = TcpClient::new(sock, client.connect("localhost").unwrap());
+        c.handshake().unwrap();
+        let ours = hex(&c.session.channel_binding().unwrap());
+        c.write(b"ping\n").unwrap();
+        let reply = String::from_utf8(c.read(usize::MAX).unwrap()).unwrap();
+        assert!(
+            reply.contains(&format!("binding={ours} ")),
+            "{suite:?}: {ours}, {reply}"
+        );
+    }
 }
 
 #[test]
@@ -227,7 +309,7 @@ fn test_go_client_certificate_reaches_tls_net_server() {
         .client_auth(ClientAuth::required(trust()))
         .build()
         .unwrap();
-    let addr = serve_peer_name(server);
+    let addr = serve(server, peer_name);
     let lines = go_client(
         addr,
         &["-cert", &path("client.pem"), "-key", &path("client.key")],

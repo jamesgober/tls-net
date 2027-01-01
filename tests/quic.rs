@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::data;
 use tls_net::quic::{KeyChange, Keys, QuicSession, Secrets, Side, Space, initial_keys, retry_tag};
 use tls_net::{
-    Alpn, ClientAuth, HandshakeKind, HandshakeLimits, HelloContext, HelloHook, HelloLimits,
-    HelloVerdict, HostPolicy, KeySource, Policy, RefuseReason, SessionState, TlsClient, TlsError,
-    TlsServer, TrustAnchors, UnknownName, Version,
+    Alpn, BindingUnavailable, ClientAuth, HandshakeKind, HandshakeLimits, HelloContext, HelloHook,
+    HelloLimits, HelloVerdict, HostPolicy, KeySource, Policy, RefuseReason, SessionState,
+    TlsClient, TlsError, TlsServer, TrustAnchors, UnknownName, Version,
 };
 
 fn h(s: &str) -> Vec<u8> {
@@ -384,6 +384,145 @@ fn test_resumption_over_quic() {
         handshake(&mut c, &mut s).unwrap();
         assert_eq!(s.info().unwrap().kind, kind);
     }
+}
+
+/// RFC 9266 channel binding over QUIC comes from rustls's own exporter
+/// (D-163): the same on both ends, new for every connection, refused before
+/// completion and when not turned on.
+#[test]
+fn test_channel_binding_over_quic() {
+    let srv = server_builder().channel_binding(true).build().unwrap();
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .channel_binding(true)
+        .build()
+        .unwrap();
+    let mut values = Vec::new();
+    for kind in [HandshakeKind::Full, HandshakeKind::Resumed] {
+        let mut c = cl.connect_quic("localhost", vec![1]).unwrap();
+        let mut s = srv.accept_quic(vec![2]).unwrap();
+        assert_eq!(s.channel_binding(), Err(TlsError::WrongState));
+        assert_eq!(c.channel_binding(), Err(TlsError::WrongState));
+        handshake(&mut c, &mut s).unwrap();
+        assert_eq!(s.info().unwrap().kind, kind);
+        let v = s.channel_binding().unwrap();
+        assert_eq!(v, c.channel_binding().unwrap());
+        values.push(v);
+    }
+    assert_ne!(values[0], values[1]);
+
+    let (mut c, mut s) = (
+        client().connect_quic("localhost", vec![1]).unwrap(),
+        server().accept_quic(vec![2]).unwrap(),
+    );
+    handshake(&mut c, &mut s).unwrap();
+    let off = Err(TlsError::ChannelBindingUnavailable(BindingUnavailable::Off));
+    assert_eq!(s.channel_binding(), off);
+    assert_eq!(c.channel_binding(), off);
+}
+
+/// Runs a tls-net session against a stock rustls one to the end.
+fn against_stock(ours: &mut QuicSession, stock: &mut rustls::quic::Connection) {
+    use rustls::quic::KeyChange as Change;
+    // The space each side writes in.
+    let (mut theirs_in, mut ours_in) = (Space::Initial, Space::Initial);
+    for _ in 0..32 {
+        let mut moved = false;
+        loop {
+            let mut buf = Vec::new();
+            let change = stock.write_hs(&mut buf);
+            if !buf.is_empty() {
+                ours.read_handshake_in(theirs_in, &buf).unwrap();
+            }
+            match &change {
+                Some(Change::Handshake { .. }) => theirs_in = Space::Handshake,
+                Some(Change::OneRtt { .. }) => theirs_in = Space::ApplicationData,
+                None if buf.is_empty() => break,
+                None => {}
+            }
+            moved = true;
+        }
+        loop {
+            let mut buf = Vec::new();
+            let change = ours.write_handshake(&mut buf);
+            if !buf.is_empty() {
+                stock.read_hs_in_space(&buf, ours_in.into()).unwrap();
+            }
+            match &change {
+                Some(c) => ours_in = c.space(),
+                None if buf.is_empty() => break,
+                None => {}
+            }
+            moved = true;
+        }
+        if !moved {
+            break;
+        }
+    }
+    assert!(!stock.is_handshaking());
+}
+
+/// The value over QUIC is the one a stock rustls peer exports under the
+/// RFC's label, written out here, as server and as client.
+#[test]
+fn test_channel_binding_over_quic_matches_stock_rustls() {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+
+    let provider = Arc::new(common::stock_provider());
+    let exported = |c: &rustls::quic::Connection| {
+        c.export_keying_material([0u8; 32], b"EXPORTER-Channel-Binding", None)
+            .unwrap()
+    };
+
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(&data("ca.pem")) {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h3".to_vec()];
+    let mut stock: rustls::quic::Connection = rustls::quic::ClientConnection::new(
+        Arc::new(config),
+        rustls::quic::Version::V1,
+        ServerName::try_from("localhost").unwrap(),
+        vec![1],
+    )
+    .unwrap()
+    .into();
+    let srv = server_builder().channel_binding(true).build().unwrap();
+    let mut s = srv.accept_quic(vec![2]).unwrap();
+    against_stock(&mut s, &mut stock);
+    assert_eq!(s.channel_binding().unwrap(), exported(&stock));
+
+    let certs = CertificateDer::pem_slice_iter(&data("site.pem"))
+        .map(Result::unwrap)
+        .collect();
+    let key = PrivateKeyDer::from_pem_slice(&data("site.key")).unwrap();
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    config.alpn_protocols = vec![b"h3".to_vec()];
+    let mut stock: rustls::quic::Connection =
+        rustls::quic::ServerConnection::new(Arc::new(config), rustls::quic::Version::V1, vec![2])
+            .unwrap()
+            .into();
+    let cl = TlsClient::builder()
+        .trust(ca())
+        .alpn(&[alpn(b"h3")])
+        .channel_binding(true)
+        .build()
+        .unwrap();
+    let mut c = cl.connect_quic("localhost", vec![1]).unwrap();
+    against_stock(&mut c, &mut stock);
+    assert_eq!(c.channel_binding().unwrap(), exported(&stock));
 }
 
 /// QUIC takes the same group choice as TCP (D-165): a client without

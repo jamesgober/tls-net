@@ -241,6 +241,8 @@ pub(crate) struct ServerState {
     /// Why `accept_quic` is refused, if it is: checked once per snapshot.
     #[cfg(feature = "quic")]
     pub(crate) quic_refusal: Option<&'static str>,
+    /// RFC 9266 channel binding, the same in every snapshot (D-163).
+    pub(crate) channel_binding: bool,
 }
 
 impl ServerState {
@@ -284,10 +286,11 @@ pub(crate) fn quic_refusal(policy: &Policy, alpn: &[Alpn]) -> Option<&'static st
 }
 
 /// The wall clock for the checks at completion. Unit tests move it forward
-/// to reach a client certificate's expiry on resumption (D-125).
+/// to reach a client certificate's expiry on resumption (D-125), each on its
+/// own thread, so a test does not move it for the others.
 pub(crate) fn wall_clock() -> SystemTime {
     #[cfg(test)]
-    let ahead = Duration::from_secs(tests::CLOCK_AHEAD.load(std::sync::atomic::Ordering::Relaxed));
+    let ahead = Duration::from_secs(tests::CLOCK_AHEAD.get());
     #[cfg(not(test))]
     let ahead = Duration::ZERO;
     SystemTime::now() + ahead
@@ -342,6 +345,9 @@ struct Shared {
     obs: Arc<Observation>,
     /// Kept across reloads, so the count is the server's, not a snapshot's.
     sni_mismatches: Arc<std::sync::atomic::AtomicU64>,
+    /// Channel binding belongs to the server's lifetime: a reload cannot
+    /// turn it off under a consumer that relies on it (D-163).
+    channel_binding: bool,
 }
 
 struct Inner {
@@ -982,6 +988,7 @@ pub struct ServerBuilder {
     skew: Duration,
     observer: Option<Arc<dyn TlsObserver>>,
     sampling: u32,
+    channel_binding: bool,
     #[cfg(feature = "dangerous-keylog")]
     key_log: Option<Arc<dyn KeyLogSink>>,
 }
@@ -1049,6 +1056,7 @@ impl ServerBuilder {
             skew: Duration::from_secs(300),
             observer: None,
             sampling: 0,
+            channel_binding: false,
             #[cfg(feature = "dangerous-keylog")]
             key_log: None,
         }
@@ -1059,6 +1067,28 @@ impl ServerBuilder {
     #[cfg(feature = "dangerous-keylog")]
     pub fn dangerous_key_log(mut self, sink: Arc<dyn KeyLogSink>) -> Self {
         self.key_log = Some(sink);
+        self
+    }
+
+    /// RFC 9266 `tls-exporter` channel binding on every TLS 1.3 session:
+    /// [`ServerSession::channel_binding`](crate::ServerSession::channel_binding).
+    /// Off by default. Belongs to the server's lifetime: ignored by
+    /// `ReloadHandle::publish`. With it on, allow TLS 1.3 only
+    /// ([`Policy::modern`]): the default policy also takes TLS 1.2, and a
+    /// TLS 1.2 connection has no value.
+    ///
+    /// Under net-io the value cannot be read: net-io owns the session, and
+    /// its `TlsInfo` has no field for it. Leave this off there.
+    ///
+    /// Each TCP connection gets its own copy of its rustls configuration,
+    /// whose key log takes the exporter secret and nothing else. The
+    /// certificates, the session cache, and the ticket keys stay shared; the
+    /// ALPN list is copied. tls-net's copy of the secret is wiped when the
+    /// handshake completes, fails, or the session is dropped; rustls keeps
+    /// its own for the life of the connection, with this on or off (D-163).
+    /// QUIC sessions use rustls's exporter.
+    pub fn channel_binding(mut self, on: bool) -> Self {
+        self.channel_binding = on;
         self
     }
 
@@ -1374,6 +1404,7 @@ impl ServerBuilder {
             cache,
             obs,
             sni_mismatches: Arc::default(),
+            channel_binding: self.channel_binding,
         };
         let settings = self.settings();
         let state = self.state(&shared)?;
@@ -1658,6 +1689,7 @@ impl ServerBuilder {
             capacity: Arc::clone(&shared.capacity),
             #[cfg(feature = "quic")]
             quic_refusal,
+            channel_binding: shared.channel_binding,
         })
     }
 }
@@ -1719,13 +1751,14 @@ pub fn server_from_files(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(any(feature = "aws-lc", feature = "ring"))]
     use crate::{Event, HandshakeKind, TlsClient, TrustAnchors};
 
-    pub(crate) static CLOCK_AHEAD: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(0);
+    thread_local! {
+        pub(crate) static CLOCK_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     #[cfg(any(feature = "aws-lc", feature = "ring"))]
     fn data(name: &str) -> Vec<u8> {
@@ -1804,9 +1837,9 @@ mod tests {
             .unwrap()
             .as_secs()
             + 1;
-        CLOCK_AHEAD.store(ahead, std::sync::atomic::Ordering::Relaxed);
+        CLOCK_AHEAD.set(ahead);
         let late = handshake(&server, &client);
-        CLOCK_AHEAD.store(0, std::sync::atomic::Ordering::Relaxed);
+        CLOCK_AHEAD.set(0);
         assert_eq!(
             late,
             Err(TlsError::PeerCertificateInvalid(

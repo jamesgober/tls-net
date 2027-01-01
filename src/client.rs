@@ -235,6 +235,8 @@ struct Inner {
     /// resumes only with the verifier that made the session (D-133).
     pinned: std::sync::Mutex<Vec<PinnedConfig>>,
     obs: Arc<Observation>,
+    /// RFC 9266 channel binding on every session (D-163).
+    channel_binding: bool,
     /// Why `connect_quic` is refused, if it is.
     #[cfg(feature = "quic")]
     quic_refusal: Option<&'static str>,
@@ -376,6 +378,14 @@ impl TlsClient {
     /// As `connect`.
     pub fn connect_to(&self, identity: &ServerIdentity) -> Result<ClientSession, TlsError> {
         let (config, name, shown) = self.session_config(identity)?;
+        // With channel binding on, this connection's own copy of the
+        // configuration and its capture (D-163).
+        let (config, binding) = if self.inner.channel_binding {
+            let (config, binding) = crate::binding::Binding::client(&config);
+            (config, Some(binding))
+        } else {
+            (config, None)
+        };
         let conn =
             UnbufferedClientConnection::new(config, name).map_err(|e| error::from_rustls(&e))?;
         Ok(ClientSession::new(
@@ -383,6 +393,7 @@ impl TlsClient {
             shown,
             &self.inner.limits,
             Arc::clone(&self.inner.obs),
+            binding,
         ))
     }
 
@@ -427,6 +438,7 @@ impl TlsClient {
             transport_params,
             &self.inner.limits,
             Arc::clone(&self.inner.obs),
+            self.inner.channel_binding,
         )
     }
 
@@ -569,6 +581,7 @@ pub struct ClientBuilder {
     certificate: Option<CertificateEntry>,
     crls: Option<(Crls, RevocationPolicy)>,
     observer: Option<Arc<dyn TlsObserver>>,
+    channel_binding: bool,
     #[cfg(feature = "dangerous-keylog")]
     key_log: Option<Arc<dyn crate::server::KeyLogSink>>,
 }
@@ -595,6 +608,7 @@ impl ClientBuilder {
             certificate: None,
             crls: None,
             observer: None,
+            channel_binding: false,
             #[cfg(feature = "dangerous-keylog")]
             key_log: None,
         }
@@ -605,6 +619,16 @@ impl ClientBuilder {
     #[cfg(feature = "dangerous-keylog")]
     pub fn dangerous_key_log(mut self, sink: Arc<dyn crate::server::KeyLogSink>) -> Self {
         self.key_log = Some(sink);
+        self
+    }
+
+    /// RFC 9266 `tls-exporter` channel binding on every TLS 1.3 session:
+    /// [`ClientSession::channel_binding`](crate::ClientSession::channel_binding).
+    /// Off by default; as [`ServerBuilder::channel_binding`](crate::ServerBuilder::channel_binding)
+    /// (D-163). With it on, allow TLS 1.3 only ([`Policy::modern`]): the
+    /// client default also takes TLS 1.2, which has no value.
+    pub fn channel_binding(mut self, on: bool) -> Self {
+        self.channel_binding = on;
         self
     }
 
@@ -772,6 +796,7 @@ impl ClientBuilder {
                 chain,
                 pinned: std::sync::Mutex::new(Vec::new()),
                 obs: Arc::new(Observation::new(self.observer, 0)),
+                channel_binding: self.channel_binding,
                 #[cfg(feature = "quic")]
                 quic_refusal,
             }),

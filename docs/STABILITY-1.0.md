@@ -96,7 +96,8 @@ All numbers were measured on Windows and on WSL2. There are no bare-metal Linux 
 
 - **Documented:** every public item is in `docs/API.md`, and every item there exists (D-138). Since 0.10.0 every example in it and in the README compiles as a doctest, so the two cannot drift apart.
 - **Changed at 0.10.0:** the simplicity audit below. Renames and removals are mapped in `docs/MIGRATION-0.10.md`. Before that, 0.9.1 fixed `alert()` to report the alerts rustls sends for certificate refusals (D-139).
-- **Waiting for rustls 0.24:** the exporters and channel binding (RFC 9266) are documented and will be added in a 1.x minor when rustls 0.24 is stable (D-124). Only 0.24.0-dev.2 exists today. Adding them is additive and does not break 1.0.
+- **Channel binding (0.14):** RFC 9266 `channel_binding()` is in the API since 0.14.0, derived through a per-connection key-log capture until rustls 0.24 (D-163); the calls stay the same when rustls's own exporter takes over.
+- **Waiting for rustls 0.24:** `export_keying_material` for any label (D-124). Only 0.24.0-dev.2 exists today. Adding it is additive and does not break 1.0.
 - **After 1.0 (P3, ROADMAP):** early data, kTLS hand-over, QUIC, raw public keys, client-side ECH, certificate compression, the Windows key file ACL check, and dynamic record sizing.
 
 ### Simplicity audit (0.10)

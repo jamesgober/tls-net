@@ -143,6 +143,17 @@ Exit: the edge-case checklist written and every group covered or explained; the 
 - [x] Interop with stock rustls servers (X25519 only, P-384 first) and OpenSSL-like and Go-like clients (`tests/key_exchange.rs`).
 - [ ] Measure the copies' memory and build time and the choice's per-hello cost on a quiet machine; replace the estimates in D-164 and D-165.
 
+## v0.14.0 - Channel binding
+Exit: RFC 9266 `tls-exporter` channel binding on TCP and QUIC sessions, off by default, TLS 1.3 only, equal byte for byte to rustls's own exporter on stock rustls peers both ways, with tls-net's copy of the secret wiped at completion, on failure, and on drop, and planted faults caught (D-163, T-33).
+- [x] `channel_binding(true)` on both builders; `channel_binding()` on `ServerSession`, `ClientSession`, `TlsStream`, `QuicSession`; `ChannelBindingUnavailable` (`TLS-0049`), which says whether it is off or TLS 1.2.
+- [x] How to use the value, with a right example and two wrong ones (`docs/API.md`).
+- [x] Tests: `tests/channel_binding.rs`, `src/binding.rs`, `tests/quic.rs`, `tests/alloc.rs`; FIPS on CI; against Go both ways (`tests/go.rs`).
+- [x] A daily advisory check on a fresh lock file (`audit.yml`).
+- [x] Time per handshake with channel binding on and off, measured on a quiet machine: about 7 µs for both ends together when on (D-163).
+- [ ] Where those 7 µs go: a profile, later. Not needed for this release: only connections with the switch on pay it.
+- [ ] A way to read the value under net-io: `TlsInfo` needs a field for it, in a net-io release.
+- [ ] With rustls 0.24 stable: rustls's exporter behind the same calls, the capture removed, and `export_keying_material` added (D-124).
+
 ## Measurement on CI
 The shared machine is noisy, so CI measures (standing rule). `.github/workflows/bench.yml` builds the baseline (0.6.0 by default) and the commit under test in one job and runs them in turn, three rounds, reporting each row's median and spread: `paired` compares the ratio to rustls, `end-to-end` tls-net against tokio-rustls on net-io in rate and CPU per handshake. `.github/workflows/soak.yml` chains 5.5-hour runs of `perf/soak.sh`, one at a time, each taking the earlier runs' logs, until 24 hours are covered.
 - [ ] Performance re-tune: the paired A/B against 0.6.0; no regression over 5%.
