@@ -15,15 +15,6 @@ use tls_net::{Event, Group, KeySource, Policy, TlsClient, TlsError, TlsServer};
 
 const X25519MLKEM768: u16 = 0x11ec;
 
-/// tls-net's first classic group: X25519, or P-256 in a FIPS build, where
-/// X25519 is not approved and every preset leaves it out (D-095).
-#[cfg(feature = "aws-lc")]
-const CLASSIC: Group = if cfg!(feature = "fips") {
-    Group::Secp256r1
-} else {
-    Group::X25519
-};
-
 fn server(policy: Policy) -> TlsServer {
     TlsServer::builder()
         .certificate(&data("site.pem"), KeySource::Pem(&data("site.key")))
@@ -216,24 +207,25 @@ mod aws_lc {
             let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
             to_c.extend_from_slice(&out[..w]);
         }
-        // A share for X25519 only (P-256 in a FIPS build); rustls servers
-        // take P-384, the most secure group the client lists, after one
-        // HelloRetryRequest (D-164).
+        // Without a post-quantum group the client sends its share for
+        // P-384, the group rustls servers rank first, so no retry (D-164).
         let info = s.info().unwrap();
         assert_eq!(info.group, Some(Group::Secp384r1));
-        assert_eq!(info.kind, tls_net::HandshakeKind::FullWithHelloRetry);
+        assert_eq!(info.kind, tls_net::HandshakeKind::Full);
         let (groups, shares) = seen.0.lock().unwrap().clone();
         assert!(
             !groups.is_empty() && !groups.contains(&X25519MLKEM768),
             "{groups:x?}"
         );
         assert!(!shares.contains(&X25519MLKEM768), "{shares:x?}");
-        assert_eq!(shares, [CLASSIC.wire()], "{shares:x?}");
+        assert_eq!(shares, [Group::Secp384r1.wire()], "{shares:x?}");
         // And against a stock rustls server that prefers the hybrid.
         let mut ours = classic.connect("localhost").unwrap();
         let mut theirs = stock_server();
         run(&mut ours, &mut theirs).unwrap();
-        assert_eq!(ours.info().unwrap().group, Some(Group::Secp384r1));
+        let info = ours.info().unwrap();
+        assert_eq!(info.group, Some(Group::Secp384r1));
+        assert_eq!(info.kind, tls_net::HandshakeKind::Full);
     }
 
     #[test]
@@ -346,4 +338,29 @@ fn test_ring_build_negotiates_a_classic_group() {
     assert!(!group.is_post_quantum());
     assert_eq!(group, Group::Secp384r1);
     assert_eq!(srv.stats().post_quantum_handshakes, 0);
+}
+
+/// Two tls-net ends in a ring build: the client sends its P-384 share, the
+/// group the server ranks first, so there is no HelloRetryRequest (D-164).
+#[cfg(not(feature = "aws-lc"))]
+#[test]
+fn test_ring_build_tls_net_to_tls_net_needs_no_retry() {
+    let srv = server(Policy::compatible());
+    let cl = TlsClient::builder()
+        .trust(tls_net::TrustAnchors::from_pem(&data("ca.pem")).unwrap())
+        .resumption(0)
+        .build()
+        .unwrap();
+    let mut s = srv.accept().unwrap();
+    let mut c = cl.connect("localhost").unwrap();
+    let (mut to_s, mut to_c, mut out) = (Vec::new(), Vec::new(), vec![0u8; 64 * 1024]);
+    for _ in 0..8 {
+        let (w, _) = c.step_once(&mut to_c, &mut out).unwrap();
+        to_s.extend_from_slice(&out[..w]);
+        let (w, _) = s.step_once(&mut to_s, &mut out).unwrap();
+        to_c.extend_from_slice(&out[..w]);
+    }
+    let info = s.info().unwrap();
+    assert_eq!(info.group, Some(Group::Secp384r1));
+    assert_eq!(info.kind, tls_net::HandshakeKind::Full);
 }

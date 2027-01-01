@@ -740,6 +740,7 @@ impl ClientBuilder {
             Resumption::in_memory_sessions(self.resumption)
         };
         config.require_ems = self.policy.ems();
+        config.kx_selector = &RankedShares;
         config.max_fragment_size = self.policy.fragment().map(|f| f + 5);
         if self.policy.requires_fips() && !config.fips() {
             return Err(TlsError::FipsUnavailable);
@@ -775,6 +776,54 @@ impl ClientBuilder {
                 quic_refusal,
             }),
         })
+    }
+}
+
+/// The key shares a tls-net client sends in its first ClientHello (D-164).
+///
+/// With a post-quantum group allowed: that group, and the classic half of
+/// the hybrid when the policy allows it too, which rustls takes from the
+/// hybrid's own key exchange at no extra cost. Without one: the classic
+/// group a rustls 0.23.49 server ranks first (P-384, P-521 or X448, then
+/// the rest in the policy's order), so such a server, tls-net's included,
+/// does not answer with a HelloRetryRequest. A group the server chose on an
+/// earlier connection (rustls's hint) is sent alone.
+#[derive(Debug)]
+struct RankedShares;
+
+impl rustls::client::KeyShareSelector for RankedShares {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        supported: &[&'static dyn rustls::crypto::SupportedKxGroup],
+    ) -> rustls::client::KeyShareSelection {
+        use rustls::NamedGroup as N;
+        let none = rustls::client::KeyShareSelection::new();
+        if let Some(hint) = hint {
+            return none.with(hint);
+        }
+        let index = |name: N| supported.iter().position(|g| g.name() == name);
+        if let Some(pq) = supported
+            .iter()
+            .position(|g| g.name().post_quantum_secure())
+        {
+            let half = match supported[pq].name() {
+                N::X25519MLKEM768 => index(N::X25519),
+                N::secp256r1MLKEM768 => index(N::secp256r1),
+                N::secp384r1MLKEM1024 => index(N::secp384r1),
+                _ => None,
+            };
+            return match half {
+                Some(half) => none.with(pq).with(half),
+                None => none.with(pq),
+            };
+        }
+        let strong = |name: N| matches!(name, N::secp384r1 | N::secp521r1 | N::X448);
+        supported
+            .iter()
+            .position(|g| strong(g.name()))
+            .or_else(|| (!supported.is_empty()).then_some(0))
+            .map_or(none, |i| none.with(i))
     }
 }
 

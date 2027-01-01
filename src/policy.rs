@@ -520,8 +520,8 @@ impl Policy {
     }
 
     /// The allowed key exchange groups, in the order a client offers them.
-    /// A client sends a key share for its first post-quantum group and its
-    /// first classic one. A server picks the most secure group both sides
+    /// A client sends a key share for its first post-quantum group and that
+    /// hybrid's classic half, or without one for the group servers rank first. A server picks the most secure group both sides
     /// allow, whatever either order says: post-quantum hybrids, then P-384,
     /// then X25519 and P-256 (rustls 0.23.49, D-164); a client that did not
     /// send a share for it gets a HelloRetryRequest.

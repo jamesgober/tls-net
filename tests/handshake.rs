@@ -75,11 +75,17 @@ fn test_handshake_tls13_default_policies_complete() {
 #[test]
 fn test_hello_retry_request_completes_with_alpn() {
     use tls_net::{AlpnPolicy, Group};
-    // The client sends a share for its first post-quantum group and its
-    // first classic one (X25519, or P-256 in a FIPS build), never P-384.
-    let p384_only = Policy::compatible().groups(&[Group::Secp384r1]).unwrap();
+    // A group the client lists but sends no share for: with aws-lc it sends
+    // the hybrid and its classic half (X25519, or P-256 in a FIPS build),
+    // with ring only P-384 (D-164).
+    let unshared = if cfg!(feature = "aws-lc") {
+        Group::Secp384r1
+    } else {
+        Group::Secp256r1
+    };
+    let one_group = Policy::compatible().groups(&[unshared]).unwrap();
     let server = site()
-        .policy(p384_only)
+        .policy(one_group)
         .alpn(&[Alpn::H2])
         .alpn_policy(AlpnPolicy::Required)
         .build()
@@ -100,7 +106,7 @@ fn test_hello_retry_request_completes_with_alpn() {
             p.client.info().unwrap().kind,
             HandshakeKind::FullWithHelloRetry
         );
-        assert_eq!(si.group, Some(Group::Secp384r1));
+        assert_eq!(si.group, Some(unshared));
         assert_eq!(si.alpn, Some(b"h2".as_slice()));
     }
     assert_eq!(server.stats().in_progress, 0);

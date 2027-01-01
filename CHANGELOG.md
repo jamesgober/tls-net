@@ -19,6 +19,11 @@
   following the configured order, and a client sends a key share for its
   first post-quantum and first classic group. A client without post-quantum
   that lists P-384 but sends an X25519 share now gets one HelloRetryRequest.
+- A tls-net client picks its key shares so a rustls 0.23.49 server needs no
+  HelloRetryRequest: with post-quantum, the hybrid and its X25519 half as
+  before; without it (post-quantum off, or a ring build), P-384. Without
+  this, every handshake between two tls-net ends in a ring build took a
+  retry.
   The `Policy::groups` docs describe the new behaviour, and the tests follow it.
 
 ---
